@@ -39,7 +39,7 @@ If you are coming from PHP, here is the catch: `hash('sha256', $s)` hands you he
 From your project directory:
 
 ```bash
-epm add echolang/libcrypto --git https://github.com/echolang/libcrypto --range ^0.3
+epm add echolang/libcrypto
 ```
 
 That writes a `#[requires:]` line and vendors the sources. Echo sees the `crypto` namespace as soon as the module loads. The C (Monocypher plus a tiny shim) rides along from this module's own `#[cc: sources]`. You never write a `#[cc:]` yourself.
