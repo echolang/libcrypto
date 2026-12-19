@@ -1,0 +1,147 @@
+use crypto::{P256Key, verifyEs256};
+
+// RFC 6979 A.2.5, the P-256 key
+internal const P256_X = '60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6';
+internal const P256_Y = '7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299';
+
+/**
+ * The RFC 6979 key, which is on the curve.
+ */
+internal function rfcKey() : P256Key
+{
+    P256Key $key = guard P256Key::restore(x: raw(P256_X), y: raw(P256_Y));
+
+    return $key;
+}
+
+/**
+ * The DER `SEQUENCE { INTEGER r, INTEGER s }` for 32 byte `$r` and `$s`.
+ */
+internal function der(const string& $r, const string& $s) : string
+{
+    string $body = derInt($r);
+
+    $body->append(derInt($s));
+
+    string $out = '';
+
+    $out->push(48);
+    $out->push($body->size() as uint8);
+    $out->append($body);
+    return $out;
+}
+
+/**
+ * A minimal DER INTEGER for the unsigned big-endian `$v`.
+ */
+internal function derInt(const string& $v) : string
+{
+    usize $at = 0;
+
+    while ($at + 1 < $v->size() && $v->byte($at) == 0) {
+        $at++;
+    }
+
+    string $digits = $v->sub($at, $v->size() - $at)->clone();
+
+    if ($digits->byte(0) >= 128) {
+        string $padded = "\0";
+
+        $padded->append($digits);
+        $digits = $padded;
+    }
+
+    string $out = '';
+
+    $out->push(2);
+    $out->push($digits->size() as uint8);
+    $out->append($digits);
+    return $out;
+}
+
+test es256_rfc6979_sample
+{
+    $sig = der(raw('efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716'), raw('f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8'));
+
+    assert(verifyEs256(rfcKey(), 'sample', $sig));
+    assert(!verifyEs256(rfcKey(), 'samplf', $sig));
+}
+
+test es256_rfc6979_test
+{
+    $r = raw('f1abb023518351cd71d881567b1ea663ed3efcf6c5132b354f28d3b0b7d38367');
+    $s = raw('019f4113742a2b14bd25926b49c649155f267e60d3814b4c0cc84250e46f0083');
+    $raw = $r->clone();
+
+    $raw->append($s);
+    assert(verifyEs256(rfcKey(), 'test', der($r, $s)));
+    assert(verifyEs256(rfcKey(), 'test', raw: $raw));
+}
+
+test es256_rejects_flipped_signature_bits
+{
+    $raw = raw('efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8');
+    usize $i = 0;
+
+    assert(verifyEs256(rfcKey(), 'sample', raw: $raw));
+    while ($i < $raw->size()) {
+        assert(!verifyEs256(rfcKey(), 'sample', raw: flipped($raw, $i)));
+        $i++;
+    }
+}
+
+test es256_key_from_the_uncompressed_point
+{
+    string $point = "\x04";
+
+    $point->append(raw(P256_X));
+    $point->append(raw(P256_Y));
+
+    P256Key $key = guard P256Key::restore(point: $point);
+
+    assert($key->x() == raw(P256_X));
+    assert($key->y() == raw(P256_Y));
+}
+
+test es256_refuses_points_off_the_curve
+{
+    assert(P256Key::restore(x: raw(P256_X), y: flipped(raw(P256_Y), 31)) == null);
+    assert(P256Key::restore(x: raw(P256_X), y: raw(P256_X)) == null);
+    assert(P256Key::restore(x: str::repeat("\0", 32), y: str::repeat("\0", 32)) == null);
+    assert(P256Key::restore(x: raw(P256_X), y: raw(P256_Y)->sub(0, 31)) == null);
+    assert(P256Key::restore(point: raw(P256_X)) == null);
+}
+
+test es256_refuses_loose_der
+{
+    $r = raw('efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716');
+    $s = raw('f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8');
+    $good = der($r, $s);
+
+    // trailing byte
+    string $trailing = $good->clone();
+
+    $trailing->push(0);
+    assert(!verifyEs256(rfcKey(), 'sample', $trailing));
+
+    // r without its sign byte reads as negative
+    string $body = '';
+
+    $body->push(2);
+    $body->push(32);
+    $body->append($r);
+    $body->append(derInt($s));
+
+    string $negative = '';
+
+    $negative->push(48);
+    $negative->push($body->size() as uint8);
+    $negative->append($body);
+    assert(!verifyEs256(rfcKey(), 'sample', $negative));
+
+    // raw r || s is not DER
+    string $raw = $r->clone();
+
+    $raw->append($s);
+    assert(!verifyEs256(rfcKey(), 'sample', $raw));
+}

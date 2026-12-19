@@ -1,0 +1,46 @@
+use crypto::{RsaKey, verifyRs256};
+
+// the 2048-bit modulus of the first Wycheproof rs256 group
+internal function wycheproofModulus() : string
+{
+    string $line = str::lines(RS256)->owned()[1];
+    array<string> $f = str::split($line, ' ')->owned();
+
+    return raw($f[1]);
+}
+
+test rs256_key_round_trips_its_numbers
+{
+    RsaKey $key = guard RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010001'));
+
+    assert($key->bits() == 2048);
+    assert($key->exponent() == raw('010001'));
+    // the leading zero byte of the DER integer is gone
+    assert($key->modulus() == wycheproofModulus()->sub(1, 256));
+}
+
+test rs256_refuses_weak_or_broken_keys
+{
+    // 1024 bits
+    assert(RsaKey::restore(modulus: raw(str::repeat('ff', 128)), exponent: raw('010001')) == null);
+    // even modulus
+    string $even = str::repeat('ff', 255);
+
+    $even->append('fe');
+    assert(RsaKey::restore(modulus: raw($even), exponent: raw('010001')) == null);
+    // even, too small and zero exponents
+    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010000')) == null);
+    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('01')) == null);
+    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: '') == null);
+}
+
+test rs256_refuses_signatures_of_the_wrong_size
+{
+    RsaKey $key = guard RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010001'));
+
+    assert(!verifyRs256($key, 'message', ''));
+    assert(!verifyRs256($key, 'message', str::repeat('a', 255)));
+    assert(!verifyRs256($key, 'message', str::repeat('a', 257)));
+    // the modulus itself is not below the modulus
+    assert(!verifyRs256($key, 'message', $key->modulus()));
+}

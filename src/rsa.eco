@@ -1,0 +1,141 @@
+/**
+ * RSA signatures with PKCS#1 v1.5 padding and SHA-256 (RS256, RFC 8017
+ * 8.2.2), verify only. Windows Hello and TPM-backed WebAuthn authenticators
+ * sign with it, and so do most JWT issuers. The arithmetic is `Big`, pure Echo.
+ */
+
+namespace crypto;
+
+/**
+ * The smallest modulus `RsaKey::restore` takes, in bits.
+ */
+public const RSA_MIN_BITS = 2048;
+
+/**
+ * The largest modulus it takes, which bounds the work a hostile key can cause.
+ */
+public const RSA_MAX_BITS = 8192;
+
+// DER of DigestInfo { AlgorithmIdentifier { sha256, NULL }, OCTET STRING (32 bytes) }, without the digest
+private const SHA256_DIGEST_INFO = '3031300d060960864801650304020105000420';
+
+/**
+ * An RSA public key: the modulus and the public exponent.
+ */
+public struct RsaKey
+{
+    private Big $n;
+    private Big $e;
+
+    // the modulus in bytes, the size of every signature
+    private usize $size;
+
+    private constructor(Big $n, Big $e)
+    {
+        $this->size = ($n->bits() + 7) / 8;
+        $this->n = $n;
+        $this->e = $e;
+    }
+
+    /**
+     * The key with `$modulus` and `$exponent`, big-endian bytes as JWK, COSE
+     * and DER carry them (leading zero bytes are fine). Null when the modulus
+     * is outside 2048 to 8192 bits or even, or the exponent is even, below 3
+     * or not below the modulus.
+     */
+    public static function restore(modulus: const string& $modulus, exponent: const string& $exponent) : RsaKey?
+    {
+        $n = Big(bytes: $modulus);
+        $e = Big(bytes: $exponent);
+
+        if ($n->bits() < RSA_MIN_BITS || $n->bits() > RSA_MAX_BITS || !$n->bit(0)) {
+            return null;
+        }
+        if (!$e->bit(0) || $e->bits() < 2 || $e->compare($n) >= 0) {
+            return null;
+        }
+
+        return RsaKey($n, $e);
+    }
+
+    /**
+     * The modulus size in bits.
+     */
+    public const function bits() : usize
+    {
+        return $this->n->bits();
+    }
+
+    /**
+     * The modulus, big-endian, without leading zero bytes.
+     */
+    public const function modulus() : string
+    {
+        return $this->n->bytes($this->size);
+    }
+
+    /**
+     * The public exponent, big-endian, without leading zero bytes.
+     */
+    public const function exponent() : string
+    {
+        return $this->e->bytes(($this->e->bits() + 7) / 8);
+    }
+
+    /**
+     * `$signature` raised to the public exponent, as `size` bytes. Null when
+     * it is not exactly `size` bytes or not below the modulus.
+     */
+    internal const function open(const string& $signature) : string?
+    {
+        if ($signature->size() != $this->size) {
+            return null;
+        }
+
+        $s = Big(bytes: $signature);
+
+        if ($s->compare($this->n) >= 0) {
+            return null;
+        }
+
+        return $s->power($this->e, $this->n)->bytes($this->size);
+    }
+
+    /**
+     * The padded block a signature of `$digest` opens to:
+     * `00 01 FF...FF 00 || DigestInfo || digest`.
+     */
+    internal const function expected(const string& $digest) : string
+    {
+        string $info = guard unhex(SHA256_DIGEST_INFO);
+        usize $fill = $this->size - 3 - $info->size() - $digest->size();
+        string $block = '';
+        usize $i = 0;
+
+        $block->reserve($this->size);
+        $block->push(0);
+        $block->push(1);
+        while ($i < $fill) {
+            $block->push(255);
+            $i++;
+        }
+        $block->push(0);
+        $block->append($info);
+        $block->append($digest);
+        return $block;
+    }
+}
+
+/**
+ * Whether `$signature` is an RS256 signature of `$message` by `$key`. The
+ * opened block is compared whole against the one the message must give, so no
+ * padding is parsed and nothing about where it differs leaks.
+ */
+public function verifyRs256(const RsaKey& $key, const string& $message, const string& $signature) : bool
+{
+    string $opened = guard $key->open($signature) else {
+        return false;
+    }
+
+    return equal($opened, $key->expected(sha256($message)));
+}
