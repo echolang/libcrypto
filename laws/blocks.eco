@@ -1,0 +1,32 @@
+/**
+ * Laws for the Merkle–Damgård padding (FIPS 180-4 §5.1.1, RFC 1321 §3.1):
+ * the zeros after the `0x80` are the fewest that leave room for the 8 byte
+ * length at the end of a block, so the padded tail is one or two blocks.
+ */
+
+namespace crypto;
+
+law padZeros::aligns(uint64 $length) => ($length % 64 + 1 + padZeros($length) + 8) % 64 == 0;
+
+law padZeros::fewest(uint64 $length) => padZeros($length) < 64;
+
+// what is pending and its padding make one block or two
+law padTail::blocks(usize $tail, uint64 $bits, bool $little) where $tail < 64
+    => $tail + padTail($tail, $bits, $little)->size() == 64 || $tail + padTail($tail, $bits, $little)->size() == 128;
+
+law padZeros::one_or_two_blocks(uint64 $length)
+    => $length % 64 + 9 + padZeros($length) == 64 || $length % 64 + 9 + padZeros($length) == 128;
+
+// whatever it was fed, `finish` hands back a digest of its hash's width
+law Blocks::finish::width<C: Compressor<C>>(Blocks<C> $b) => $b->finish()->size() == $b->width();
+
+// whatever the message, a digest in one go is its hash's width
+law digestOf::width<C: Compressor<C>>(C $fresh, bool $little, string $data)
+    => digestOf($fresh, $little, $data)->size() == $fresh->width();
+
+// whatever the message, each digest is its hash's width
+law sha256::size(string $m) => sha256($m)->size() == 32;
+
+law sha1::size(string $m) => sha1($m)->size() == 20;
+
+law md5::size(string $m) => md5($m)->size() == 16;

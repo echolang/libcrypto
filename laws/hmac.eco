@@ -1,0 +1,36 @@
+/**
+ * Laws for HMAC. Whatever the key, the padded block is exactly one 64 byte
+ * block, which is what the inner and outer hashes are fed, and a tag is as
+ * long as a digest of the hash it runs on.
+ */
+
+namespace crypto;
+
+law hmacPad::block(string $key, uint8 $pad) => hmacPad($key, $pad)->size() == 64;
+
+// a hash fed more, as a value
+internal law function updated<C: Compressor<C>>(Blocks<C> $b, string $data) : Blocks<C>
+{
+    $b->update($data);
+    return $b;
+}
+
+// a hash that has handed back its digest, as a value
+internal law function finished<C: Compressor<C>>(Blocks<C> $b) : Blocks<C>
+{
+    $b->finish();
+    return $b;
+}
+
+// feeding a hash leaves it the hash it was
+law Blocks::update::keeps_width<C: Compressor<C>>(Blocks<C> $b, string $data) => updated($b, $data)->width() == $b->width();
+
+// and so does finishing it
+law Blocks::finish::keeps_width<C: Compressor<C>>(Blocks<C> $b) => finished($b)->width() == $b->width();
+
+// whatever the key and the message, a tag is a digest of the hash it runs on
+law hmac::width<C: Compressor<C>>(Blocks<C> $h, string $key, string $data) => hmac($h, $key, $data)->size() == $h->width();
+
+law hmacSha256::size(string $key, string $data) => hmacSha256($key, $data)->size() == 32;
+
+law hmacSha1::size(string $key, string $data) => hmacSha1($key, $data)->size() == 20;

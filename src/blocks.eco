@@ -7,9 +7,10 @@
 namespace crypto;
 
 /**
- * The chaining state of one hash, as it stands before the first block.
+ * The chaining state of one hash, as it stands before the first block. `S`
+ * is the state itself.
  */
-internal interface Compressor
+internal interface Compressor<S>
 {
     /**
      * Mixes the 64 bytes of `$block` from `$at` into the state.
@@ -20,15 +21,35 @@ internal interface Compressor
      * The state written out as the digest.
      */
     const function digest() : string;
+
+    /**
+     * How many bytes `digest` writes.
+     */
+    const function width() : usize;
+
+    // a block is the 64 bytes from `$at`, and only a block that short stops it
+    law compress::whole(S $s, const string& $block, usize $at) where $at <= $block->size(), 64 <= $block->size() - $at
+        => law::defined($s->compress($block, $at));
+
+    // a digest is its hash's width, whatever the state
+    law sized(const S& $s) => $s->digest()->size() == $s->width();
+
+    law same_width(const S& $s, const S& $t) => $s->width() == $t->width();
+
+    // a digest can be hashed again, as HMAC does with the inner one
+    law fits(const S& $s) => law::fits($s->digest());
 }
 
-internal struct Blocks<C: Compressor>
+internal struct Blocks<C: Compressor<C>> : Hasher
 {
     private C $fresh;
     private C $state;
     private bool $little;
     private string $pending;
     private uint64 $length;
+
+    // a full block is compressed as soon as it is, so what waits is shorter
+    law pending_below() => $this->pending->size() < 64;
 
     /**
      * Starts from `$fresh`, and writes the message length little-endian when
@@ -44,10 +65,24 @@ internal struct Blocks<C: Compressor>
     }
 
     /**
+     * How many bytes `finish` hands back.
+     */
+    public const function width() : usize
+    {
+        return $this->fresh->width();
+    }
+
+    /**
      * Full 64 byte blocks are compressed straight out of `$data`, only a
      * tail under 64 bytes is buffered.
      */
     public function update(const string& $data) : void
+    {
+        $this->absorb($data);
+    }
+
+    // `update` on a copy of the input, which no write to the pending block can reach
+    private function absorb(string $data) : void
     {
         $this->length = $this->length + ($data->size() as uint64);
 
@@ -55,26 +90,26 @@ internal struct Blocks<C: Compressor>
 
         // top up a block left over from the last call before touching $data directly
         if (!$this->pending->empty()) {
-            $at = 64 - $this->pending->size();
+            usize $room = 64 - $this->pending->size();
 
-            if ($at > $data->size()) {
-                $at = $data->size();
-            }
-
-            $this->pending->append($data->sub(0, $at));
-
-            if ($this->pending->size() < 64) {
+            if ($data->size() < $room) {
+                $this->pending->append($data->sub(0, $data->size()));
                 return;
             }
 
+            $this->pending->append($data->sub(0, $room));
             $this->state->compress($this->pending, 0);
             $this->pending->clear();
+            $at = $room;
         }
 
         while ($at + 64 <= $data->size()) {
+            law::invariant($at <= $data->size() && $this->pending->empty());
             $this->state->compress($data, $at);
             $at = $at + 64;
         }
+
+        law::assert($at <= $data->size() && $data->size() - $at < 64 && $this->pending->empty());
 
         if ($at < $data->size()) {
             $this->pending->append($data->sub($at, $data->size() - $at));
@@ -89,24 +124,12 @@ internal struct Blocks<C: Compressor>
     {
         uint64 $bits = $this->length * 8;
 
-        // a 1 bit, zeros to 56 mod 64, then the bit length
-        $this->pending->push(0x80 as uint8);
+        // what is pending and its padding make one block or two
+        $this->pending->append(padTail($this->pending->size(), $bits, $this->little));
+        $this->state->compress($this->pending, 0);
 
-        while ($this->pending->size() % 64 != 56) {
-            $this->pending->push(0 as uint8);
-        }
-
-        if ($this->little) {
-            pushLE($this->pending, $bits, 8);
-        } else {
-            pushBE($this->pending, $bits, 8);
-        }
-
-        usize $at = 0;
-
-        while ($at < $this->pending->size()) {
-            $this->state->compress($this->pending, $at);
-            $at = $at + 64;
+        if ($this->pending->size() > 64) {
+            $this->state->compress($this->pending, 64);
         }
 
         $out = $this->state->digest();
@@ -117,4 +140,63 @@ internal struct Blocks<C: Compressor>
         $this->length = 0;
         return $out;
     }
+}
+
+/**
+ * The digest of `$data` in one go, from `$fresh`, with the length written
+ * little-endian when `$little` is set.
+ */
+internal function digestOf<C: Compressor<C>>(C $fresh, bool $little, const string& $data) : string
+{
+    $blocks = Blocks<C>($fresh, $little);
+
+    $blocks->update($data);
+    return $blocks->finish();
+}
+
+/**
+ * What follows a message whose last `$tail` bytes are pending: a 1 bit, zeros
+ * to 56 mod 64, then the bit length `$bits`, little-endian when `$little` is
+ * set (MD5) and big-endian otherwise (SHA).
+ */
+internal function padTail(usize $tail, uint64 $bits, bool $little) : string
+{
+    $out = '';
+    usize $zeros = padZeros($tail as uint64) as usize;
+    usize $i = 0;
+
+    $out->push(0x80 as uint8);
+
+    while ($i < $zeros) {
+        law::invariant($i <= $zeros && $zeros < 64);
+        law::invariant($out->size() == 1 + $i);
+        $out->push(0 as uint8);
+        $i = $i + 1;
+    }
+
+    usize $k = 0;
+
+    while ($k < 8) {
+        law::invariant($k <= 8 && $zeros < 64);
+        law::invariant($out->size() == 1 + $zeros + $k);
+        usize $byte = $k;
+
+        if (!$little) {
+            $byte = 7 - $k;
+        }
+
+        $out->push((($bits >> (($byte * 8) as uint64)) & 0xFF) as uint8);
+        $k = $k + 1;
+    }
+
+    return $out;
+}
+
+/**
+ * How many zero bytes go between the `0x80` and the length when the message
+ * is `$length` bytes long: the fewest that bring it to 56 mod 64.
+ */
+internal function padZeros(uint64 $length) : uint64
+{
+    return (119 - $length % 64) % 64;
 }

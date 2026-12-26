@@ -108,7 +108,7 @@ if (!verify($key->publicKey(), 'hello', $sig)) {
 }
 ```
 
-`sign` is deterministic: the same key and message always give the same signature. It does not fail. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
+`sign` is deterministic: the same key and message always give the same signature. It does not fail on a key from `generate` or `restore`. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
 
 The whole secret is the 32 byte seed. Store `$key->seed()`. `restore` rebuilds the key from those 32 bytes, and hands back `null` when the seed is the wrong size:
 
@@ -142,19 +142,21 @@ if (!verifyEs256($key, $signedBytes, $derSignature)) {
 }
 ```
 
-`restore` checks the point is on the curve, so a key you hold is always a real one. `P256Key::restore(point:)` takes the 65 byte `04 || x || y` form instead. The signature is DER, `SEQUENCE { r, s }`, the way WebAuthn and X.509 carry it, and only strict DER counts. A JWS carries the raw 64 byte `r || s`, so that has its own overload: `verifyEs256($key, $msg, raw: $sig)`.
+`restore` checks the point is on the curve, so a key it hands you is a real one. A bare `P256Key $key;` holds no point at all and verifies nothing. `P256Key::restore(point:)` takes the 65 byte `04 || x || y` form instead. The signature is DER, `SEQUENCE { r, s }`, the way WebAuthn and X.509 carry it, and only strict DER counts. A JWS carries the raw 64 byte `r || s`, so that has its own overload: `verifyEs256($key, $msg, raw: $sig)`.
+
+Strict DER is about the encoding, not about which of the two valid signatures you got. ECDSA's `(r, s)` and `(r, n - s)` both check out, and both verify here. WebAuthn does not ask for low-S, so neither does this. If your protocol treats signatures as unique, normalize `s` yourself.
 
 RSA is the same shape:
 
 ```echo
-RsaKey $key = guard RsaKey::restore(modulus: $n, exponent: $e) else {
-    die('not a usable RSA key');
+RsaKey $key = guard RsaKey::restore(modulus: $n, exponent: $e) else ($why) {
+    die("not a usable RSA key: {$why}");
 }
 
 bool $ok = verifyRs256($key, $signedBytes, $signature);
 ```
 
-`restore` takes 2048 to 8192 bit moduli and odd exponents. `verifyRs256` opens the signature and compares the whole block against the one the message must give, in constant time. It never parses padding, so there is no padding parser to get wrong.
+`restore` takes odd 2048 to 8192 bit moduli and odd exponents from 3 to 32 bits, so one verify costs at most 64 modular multiplications, whoever made the key. Anything else is an `RsaKeyError`: `tooSmall` and `tooLarge` carry the modulus size, `evenModulus` and `badExponent` say the rest, and `"{$why}"` reads as a sentence. `verifyRs256` opens the signature and compares the whole block against the one the message must give, in constant time. It never parses padding, so there is no padding parser to get wrong.
 
 The P-256 arithmetic is [micro-ecc](https://github.com/kmackay/micro-ecc) v1.1, vendored unmodified under `c/uecc` and built with every other curve compiled out. The RSA arithmetic is a small pure-Echo bignum. Neither signs, and neither handles a secret.
 
@@ -350,15 +352,15 @@ Unequal lengths are unequal, and the length itself is not treated as a secret. `
 
 Three shapes, on purpose.
 
-A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `SigningKey::generate`, `ExchangeKey::generate`. `guard` is the short way through.
+A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `SigningKey::generate`, `ExchangeKey::generate`, `RsaKey::restore`. `guard` is the short way through.
 
-A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyPassword`, `equal`. Wrong size, malformed PHC, a flipped bit: no.
+A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyEs256`, `verifyRs256`, `verifyPassword`, `equal`. Wrong size, malformed PHC, a flipped bit: no.
 
-Absence of a well-formed value is `null`: `SigningKey::restore`, `ExchangeKey::restore`, `unhex`. `guard` unwraps those too.
+Absence of a well-formed value is `null`: `SigningKey::restore`, `ExchangeKey::restore`, `P256Key::restore`, `unhex`. `guard` unwraps those too.
 
-A BLAKE2b size or key outside 1 to 64 is a `die`. So is running out of memory for a BLAKE2b context. Those are bugs in the caller, or the machine is done.
+A BLAKE2b size or key outside 1 to 64 is a `die`. So is running out of memory for a BLAKE2b context, and so is calling `sign` or `agree` on a bare `SigningKey $key;` or `ExchangeKey $key;` that never came from `generate` or `restore`. Those are bugs in the caller, or the machine is done.
 
-There is no `str::from` on the error enums yet, so interpolating one is not a sentence. Match the case you care about.
+Only `RsaKeyError` has a `str::from` so far, so `"{$why}"` reads as a sentence there. For the other error enums, match the case you care about.
 
 ## Testing
 
@@ -390,7 +392,7 @@ These are deliberate postponements, not accidents.
 | `src/aead.eco` | `seal`, `open`, `secretKey`, XChaCha20-Poly1305 |
 | `src/sign.eco` | `SigningKey`, `verify`, Ed25519 |
 | `src/p256.eco` | `P256Key`, `verifyEs256`, the strict DER signature reader |
-| `src/rsa.eco` `bigint.eco` | `RsaKey`, `verifyRs256`, the bignum behind it |
+| `src/rsa.eco` `src/bigint.eco` | `RsaKey`, `verifyRs256`, the bignum behind it |
 | `src/kx.eco` | `ExchangeKey`, X25519, the session-key hash |
 | `src/password.eco` | Argon2id, PHC parse, `hashPassword` / `verifyPassword` |
 | `src/blake2b.eco` | one-shot and incremental BLAKE2b, keyed and not |
@@ -401,6 +403,7 @@ These are deliberate postponements, not accidents.
 | `src/hex.eco` `equal.eco` | hex, `unhex`, constant-time compare |
 | `src/monocypher.eco` | the `extern` block, `room` |
 | `src/bytes.eco` | rotates, endian reads, used by the Echo hashes |
+| `laws/*.eco` | what `echoc prove` checks: base64 and hex digits round-trip, rotates undo, words written big- or little-endian read back, the compare accumulator never drops a difference, hash padding fills one or two blocks, both sides of a key exchange hash the same transcript |
 | `c/monocypher.c` `c/monocypher-ed25519.c` | Loup Vaillant's Monocypher |
 | `c/shim.c` | Argon2 work area, BLAKE2b heap context, Ed25519 seed copy |
 | `c/p256.c` `c/uecc/` | micro-ecc v1.1, P-256 only, and the two calls Echo makes into it |

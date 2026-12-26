@@ -20,7 +20,7 @@ internal interface Hasher
  */
 public function hmacSha256(const string& $key, const string& $data) : string
 {
-    return hmac(Sha256(), $key, $data);
+    return hmac(Blocks<Sha256State>(Sha256State(), false), $key, $data);
 }
 
 /**
@@ -29,7 +29,7 @@ public function hmacSha256(const string& $key, const string& $data) : string
  */
 public function hmacSha1(const string& $key, const string& $data) : string
 {
-    return hmac(Sha1(), $key, $data);
+    return hmac(Blocks<Sha1State>(Sha1State(), false), $key, $data);
 }
 
 /**
@@ -60,7 +60,7 @@ private function hmac<H: Hasher>(H $hasher, const string& $key, const string& $d
  * The 64 byte key block with every byte xored with `$pad`. Past the end of
  * the key the block is zeros, so the pad byte goes in as is.
  */
-private function hmacPad(const string& $block, uint8 $pad) : string
+internal function hmacPad(const string& $block, uint8 $pad) : string
 {
     $out = '';
     usize $i = 0;
@@ -68,6 +68,7 @@ private function hmacPad(const string& $block, uint8 $pad) : string
     $out->reserve(64);
 
     while ($i < 64) {
+        law::invariant($i <= 64 && $out->size() == $i);
         uint8 $b = 0;
 
         if ($i < $block->size()) {

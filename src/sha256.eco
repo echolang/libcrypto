@@ -11,9 +11,9 @@ namespace crypto;
  * The SHA-256 chaining state. It sits above `Sha256` because a struct's
  * conformance is only seen from below its declaration.
  */
-internal struct Sha256State : Compressor
+internal struct Sha256State : Compressor<Sha256State>
 {
-    internal static array<uint32> $k = [
+    internal static const array<uint32> $k = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
         0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
@@ -38,6 +38,11 @@ internal struct Sha256State : Compressor
         $this->h[7] = 0x5be0cd19;
     }
 
+    public const function width() : usize
+    {
+        return 32;
+    }
+
     public const function digest() : string
     {
         $out = '';
@@ -56,16 +61,17 @@ internal struct Sha256State : Compressor
     public function compress(const string& $block, usize $at) : void
     {
         const array<uint32>& $k = Sha256State::$k;
-        fixed_array<uint32, 8>& $h = $this->h;
         fixed_array<uint32, 64> $w;
         usize $t = 0;
 
         while ($t < 16) {
+            law::invariant($t <= 16 && $at <= $block->size() && 64 <= $block->size() - $at);
             $w[$t] = readBE($block, $at + $t * 4, 4) as uint32;
             $t = $t + 1;
         }
 
         while ($t < 64) {
+            law::invariant($t >= 16 && $t <= 64);
             uint32 $w15 = $w[$t - 15];
             uint32 $w2 = $w[$t - 2];
             uint32 $s0 = rotr($w15, 7) ^ rotr($w15, 18) ^ ($w15 >> 3);
@@ -75,18 +81,19 @@ internal struct Sha256State : Compressor
             $t = $t + 1;
         }
 
-        uint32 $a = $h[0];
-        uint32 $b = $h[1];
-        uint32 $c = $h[2];
-        uint32 $d = $h[3];
-        uint32 $e = $h[4];
-        uint32 $f = $h[5];
-        uint32 $g = $h[6];
-        uint32 $hh = $h[7];
+        uint32 $a = $this->h[0];
+        uint32 $b = $this->h[1];
+        uint32 $c = $this->h[2];
+        uint32 $d = $this->h[3];
+        uint32 $e = $this->h[4];
+        uint32 $f = $this->h[5];
+        uint32 $g = $this->h[6];
+        uint32 $hh = $this->h[7];
 
         $t = 0;
 
         while ($t < 64) {
+            law::invariant($t <= 64 && $k->count() == 64);
             uint32 $sum1 = rotr($e, 6) ^ rotr($e, 11) ^ rotr($e, 25);
             uint32 $ch = ($e & $f) ^ ((~$e) & $g);
             uint32 $t1 = $hh + $sum1 + $ch + $k[$t] + $w[$t];
@@ -105,14 +112,24 @@ internal struct Sha256State : Compressor
             $t = $t + 1;
         }
 
-        $h[0] = $h[0] + $a;
-        $h[1] = $h[1] + $b;
-        $h[2] = $h[2] + $c;
-        $h[3] = $h[3] + $d;
-        $h[4] = $h[4] + $e;
-        $h[5] = $h[5] + $f;
-        $h[6] = $h[6] + $g;
-        $h[7] = $h[7] + $hh;
+        fixed_array<uint32, 8> $v;
+        $v[0] = $a;
+        $v[1] = $b;
+        $v[2] = $c;
+        $v[3] = $d;
+        $v[4] = $e;
+        $v[5] = $f;
+        $v[6] = $g;
+        $v[7] = $hh;
+
+        // the block's working words added into the chaining state
+        usize $i = 0;
+
+        while ($i < 8) {
+            law::invariant($i <= 8);
+            $this->h[$i] = $this->h[$i] + $v[$i];
+            $i = $i + 1;
+        }
     }
 }
 
@@ -153,8 +170,5 @@ public class Sha256 : Hasher
  */
 public function sha256(const string& $data) : string
 {
-    $hasher = Sha256();
-
-    $hasher->update($data);
-    return $hasher->finish();
+    return digestOf(Sha256State(), false, $data);
 }

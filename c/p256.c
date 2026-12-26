@@ -17,6 +17,8 @@
 #define uECC_PLATFORM uECC_arch_other
 #endif
 
+// verify never draws randomness, so skip micro-ecc's OS generator and the libraries it links
+#define _UECC_PLATFORM_SPECIFIC_H_
 #include "uecc/uECC.c"
 
 /*

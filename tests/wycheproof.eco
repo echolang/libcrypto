@@ -1,9 +1,5 @@
 use crypto::{P256Key, RsaKey, verifyEs256, verifyRs256};
 
-// micro-ecc v1.1 refuses two valid signatures built to hit a corner of its Shamir ladder
-// (EdgeCaseShamirMultiplication, ArithmeticError "extreme value for k and s^-1"). Both are false
-// rejections an honest signer reaches with probability near 2^-256; nothing invalid is accepted
-
 // Wycheproof (C2SP/wycheproof testvectors_v1), turned into line files by vectors/gen.py
 internal const ES256_DER = std::embed::text('vectors/es256_der.txt');
 internal const ES256_RAW = std::embed::text('vectors/es256_raw.txt');
@@ -43,35 +39,30 @@ internal function named(const array<string>& $ids, const string& $id) : bool
  */
 internal function failures(const string& $text, function<bool(const array<string>&, const string&, const string&)> $check, usize& $ran, const array<string>& $rejected = []) : usize
 {
-    array<string> $lines = str::lines($text)->owned();
     array<string> $key = [];
     usize $wrong = 0;
-    usize $i = 0;
 
-    while ($i < $lines->count()) {
-        string $line = $lines[$i];
-
-        $i++;
+    foreach (str::lines($text)->owned() as const &$line) {
         if ($line->empty() || $line->byte(0) == 35) {
             continue;
         }
 
-        array<string> $f = str::split($line, ' ')->owned();
+        $f = str::split($line, ' ')->owned();
 
         if ($f[0] == 'k') {
-            $key = $f;
+            $key = mv $f;
             continue;
         }
 
-        bool $ok = $check($key, field($f[2]), field($f[3]));
-        string $expect = $f[1];
+        $ok = $check($key, field($f[2]), field($f[3]));
+        $expect = $f[1];
 
         $ran++;
         if ($expect == 'v' && !$ok && named($rejected, $f[0])) {
             continue;
         }
         if (($expect == 'v' && !$ok) || ($expect == 'i' && $ok)) {
-            string $id = $f[0];
+            $id = $f[0];
 
             echo "wycheproof tcId {$id}: expected {$expect}, verify said {$ok}";
             $wrong++;
@@ -84,13 +75,17 @@ internal function failures(const string& $text, function<bool(const array<string
 test wycheproof_es256_der
 {
     usize $ran = 0;
+    // micro-ecc v1.1 refuses two valid signatures built to hit a corner of its Shamir ladder
+    // (EdgeCaseShamirMultiplication, ArithmeticError "extreme value for k and s^-1"). Both are false
+    // rejections an honest signer reaches with probability near 2^-256; nothing invalid is accepted
+    $rejected = ['295', '433'];
     $wrong = failures(ES256_DER, function(const array<string>& $k, const string& $msg, const string& $sig) : bool {
         P256Key $key = guard P256Key::restore(point: raw($k[1])) else {
             return false;
         };
 
         return verifyEs256($key, $msg, $sig);
-    }, $ran, ['295', '433']);
+    }, $ran, $rejected);
 
     assert($ran == 484);
     assert($wrong == 0);
@@ -99,13 +94,15 @@ test wycheproof_es256_der
 test wycheproof_es256_raw
 {
     usize $ran = 0;
+    // the same two micro-ecc false rejections as in wycheproof_es256_der, as raw r || s
+    $rejected = ['60', '210'];
     $wrong = failures(ES256_RAW, function(const array<string>& $k, const string& $msg, const string& $sig) : bool {
         P256Key $key = guard P256Key::restore(point: raw($k[1])) else {
             return false;
         };
 
         return verifyEs256($key, $msg, raw: $sig);
-    }, $ran, ['60', '210']);
+    }, $ran, $rejected);
 
     assert($ran == 262);
     assert($wrong == 0);
@@ -115,7 +112,7 @@ test wycheproof_rs256
 {
     usize $ran = 0;
     $wrong = failures(RS256, function(const array<string>& $k, const string& $msg, const string& $sig) : bool {
-        RsaKey $key = guard RsaKey::restore(modulus: raw($k[1]), exponent: raw($k[2])) else {
+        $key = guard RsaKey::restore(modulus: raw($k[1]), exponent: raw($k[2])) else {
             return false;
         };
 

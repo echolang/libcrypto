@@ -1,7 +1,7 @@
 /**
  * Just enough unsigned big-integer arithmetic for an RSA public-key operation: bytes in and out,
- * multiplication, remainder (Knuth's algorithm D) and modular exponentiation. The exponent of a
- * public key is small (65537), so square-and-multiply is all it takes. No Montgomery form and no
+ * multiplication, remainder (Knuth's algorithm D) and modular exponentiation. `RsaKey::restore`
+ * refuses exponents over 32 bits, so square-and-multiply is all it takes. No Montgomery form and no
  * constant-time claim: nothing secret goes through it, only signatures being checked.
  *
  * Lifted from libmysql's auth/bigint.eco, which has the same code for OAEP encryption.
@@ -14,29 +14,23 @@ internal struct Big
     // base 2^32 digits, least significant first, no zero digits on top
     internal array<uint32> $limbs;
 
+    // what every Big holds: a count of limbs is a size
+    law no_top_zero() => $this->limbs->empty() || $this->limbs[$this->limbs->count() - 1] != 0;
+
     /**
      * A big-endian byte string, as DER and RSA lay numbers out.
      */
     internal constructor(bytes: const string& $be)
     {
-        $this->limbs = array<uint32>();
-        usize $n = $be->size();
-        usize $i = 0;
-        uint32 $limb = 0;
-        uint32 $shift = 0;
-        while ($i < $n) {
-            uint8 $b = $be->byte($n - 1 - $i);
-            $limb = $limb | (($b as uint32) << $shift);
-            $shift = $shift + 8;
-            if ($shift == 32) {
-                $this->limbs->push($limb);
-                $limb = 0;
-                $shift = 0;
-            }
-            $i = $i + 1;
+        usize $end = $be->size();
+        $this->limbs = arr::room<uint32>(($end + 3) / 4);
+        while ($end >= 4) {
+            law::invariant($end <= $be->size() && $this->limbs->count() <= $be->size() / 4 && $this->limbs->count() * 4 == $be->size() - $end);
+            $end = $end - 4;
+            $this->limbs->push(readBE($be, $end, 4) as uint32);
         }
-        if ($shift > 0) {
-            $this->limbs->push($limb);
+        if ($end > 0) {
+            $this->limbs->push(readBE($be, 0, $end) as uint32);
         }
         trim($this->limbs);
     }
@@ -49,15 +43,10 @@ internal struct Big
         }
     }
 
-    internal constructor(limbs: array<uint32> $limbs)
+    internal constructor(mv limbs: array<uint32> $limbs)
     {
-        $this->limbs = $limbs;
+        $this->limbs = mv $limbs;
         trim($this->limbs);
-    }
-
-    internal const function zero() : bool
-    {
-        return $this->limbs->empty();
     }
 
     internal const function bits() : usize
@@ -110,6 +99,8 @@ internal struct Big
         }
         usize $i = $a;
         while ($i > 0) {
+            law::invariant($i <= $a && $a == $this->limbs->count() && $a == $other->limbs->count());
+            law::invariant(topDown($this->limbs, $other->limbs, $a) == topDown($this->limbs, $other->limbs, $i));
             $i = $i - 1;
             uint32 $x = $this->limbs[$i];
             uint32 $y = $other->limbs[$i];
@@ -150,7 +141,7 @@ internal struct Big
             $out[$i + $m] = $carry as uint32;
             $i = $i + 1;
         }
-        return Big(limbs: $out);
+        return Big(limbs: mv $out);
     }
 
     /**
@@ -176,8 +167,8 @@ internal struct Big
 
         usize $len = $this->limbs->count();
         uint32 $s = bits::leading_zeros($m->limbs[$n - 1]);
-        array<uint32> $vn = shifted($m->limbs, $s, $n);
-        array<uint32> $un = shifted($this->limbs, $s, $len + 1);
+        $vn = shifted($m->limbs, $s, $n);
+        $un = shifted($this->limbs, $s, $len + 1);
 
         uint64 $b = 4294967296;
         uint64 $top = $vn[$n - 1] as uint64;
@@ -236,7 +227,7 @@ internal struct Big
             }
             $x = $x + 1;
         }
-        return Big(limbs: $r);
+        return Big(limbs: mv $r);
     }
 
     /**
@@ -244,8 +235,8 @@ internal struct Big
      */
     internal const function power(const Big& $e, const Big& $m) : Big
     {
-        Big $base = $this->mod($m);
-        Big $acc = Big(small: 1);
+        $base = $this->mod($m);
+        $acc = Big(small: 1);
         usize $i = $e->bits();
         while ($i > 0) {
             $i = $i - 1;
@@ -263,10 +254,24 @@ internal struct Big
  */
 private function trim(array<uint32>& $limbs) : void
 {
+    usize $was = $limbs->count();
+
     while (!$limbs->empty() && $limbs[$limbs->count() - 1] == 0) {
+        law::invariant($limbs->count() <= $was);
         $limbs->pop();
     }
 }
+
+// `trim` as a value, for a law to read
+private function trimmed(array<uint32> $a) : array<uint32>
+{
+    trim($a);
+    return $a;
+}
+
+law trim::no_top_zero(array<uint32> $a) => trimmed($a)->empty() || trimmed($a)[trimmed($a)->count() - 1] != 0;
+
+law trim::shorter(array<uint32> $a) => trimmed($a)->count() <= $a->count();
 
 /**
  * `$limbs` shifted left by `$s` bits (0..31), as exactly `$size` digits.

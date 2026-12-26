@@ -20,7 +20,8 @@ public function equal(const string& $a, const string& $b) : bool
     usize $i = 0;
 
     while ($i < $a->size()) {
-        $diff = $diff | ($a->byte($i) ^ $b->byte($i));
+        law::invariant($i <= $a->size() && ($diff == 0) == agree($a, $b, $i));
+        $diff = differ($diff, $a->byte($i), $b->byte($i));
         $i = $i + 1;
     }
 
@@ -37,9 +38,20 @@ internal function zero(const string& $s) : bool
     usize $i = 0;
 
     while ($i < $s->size()) {
-        $any = $any | $s->byte($i);
+        law::invariant($i <= $s->size() && ($any == 0) == zeros($s->sub(0, $i)));
+        $any = differ($any, $s->byte($i), 0);
         $i = $i + 1;
     }
 
     return $any == 0;
+}
+
+/**
+ * `$acc` with the bits where `$a` and `$b` differ added, without a branch.
+ * Once a difference is in, it stays, so the loops above only have to look
+ * at the result once at the end.
+ */
+internal function differ(uint8 $acc, uint8 $a, uint8 $b) : uint8
+{
+    return $acc | ($a ^ $b);
 }

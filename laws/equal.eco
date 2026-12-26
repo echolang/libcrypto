@@ -1,0 +1,42 @@
+/**
+ * Laws for `equal` and `zero` and the accumulator behind them: once a byte
+ * differs the result stays nonzero, and it is zero exactly when nothing did,
+ * so `equal` is `==` and `zero` is every byte being 0. They show the answer
+ * is right. That it takes the same time either way is a matter of the loop
+ * never branching, which no law here speaks to.
+ */
+
+namespace crypto;
+
+law differ::keeps(uint8 $acc, uint8 $a, uint8 $b) => $acc != 0 ==> differ($acc, $a, $b) != 0;
+
+law differ::notices(uint8 $acc, uint8 $a, uint8 $b) => $a != $b ==> differ($acc, $a, $b) != 0;
+
+law differ::clean(uint8 $a, uint8 $b) => differ(0, $a, $b) == 0 <==> $a == $b;
+
+law equal::is_equality(string $a, string $b) => equal($a, $b) == ($a == $b);
+
+law zero::every_byte(string $s) => zero($s) == zeros($s->view());
+
+/**
+ * Whether every byte of `$s` is 0, read from the last one back, the way a
+ * loop that has seen the first `$i` bytes has seen `$s->sub(0, $i)`. A `law function`:
+ * only the laws and the invariant in `zero` call it.
+ */
+internal law function zeros(string::view $s) : bool
+{
+    if ($s->size == 0) {
+        return true;
+    }
+
+    return $s->byte($s->size - 1) == 0 && zeros($s->sub(0, $s->size - 1));
+}
+
+/**
+ * Whether the first `$n` bytes of `$a` and `$b` agree. A `law function`, so the
+ * invariant in `equal` costs a debug build nothing per round.
+ */
+internal law function agree(const string& $a, const string& $b, usize $n) : bool
+{
+    return $a->sub(0, $n) == $b->sub(0, $n);
+}

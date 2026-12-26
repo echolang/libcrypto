@@ -9,6 +9,7 @@
  * copy-on-write strings have no business being written into.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include "monocypher.h"
@@ -20,6 +21,11 @@ int libcrypto_argon2id(uint8_t *hash, uint32_t hash_size,
                        uint32_t nb_blocks, uint32_t nb_passes,
                        uint32_t nb_lanes)
 {
+	// 4 GiB of blocks wraps to 0 where size_t is 32 bits
+	if ((size_t)nb_blocks > SIZE_MAX / 1024) {
+		return -1;
+	}
+
 	void *work = malloc((size_t)nb_blocks * 1024);
 
 	if (work == NULL) {

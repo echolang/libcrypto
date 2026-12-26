@@ -2,8 +2,9 @@
 Turns Wycheproof JSON (https://github.com/C2SP/wycheproof, testvectors_v1/) into the line files the
 tests embed. Run from anywhere: python3 gen.py <dir with the json files>.
 
-A key line starts a group, every line after it is one test: `<tcId> <v|i> <msg hex> <sig hex>`,
-with `-` for an empty field. `acceptable` cases are written as `a` and only checked not to crash.
+A key line starts a group, every line after it is one test: `<tcId> <v|i|a> <msg hex> <sig hex>`,
+with `-` for an empty field. `v` is valid, `i` invalid, and `a` (acceptable) is only checked not to
+crash.
 """
 import json, os, sys
 
@@ -12,7 +13,7 @@ src = sys.argv[1]
 
 def write(name, out, key):
     d = json.load(open(os.path.join(src, name)))
-    lines = [f"# {name} ({d.get('generatorVersion', '')}), {d['numberOfTests']} tests"]
+    lines = [f"# {name}, {d['numberOfTests']} tests"]
     for g in d['testGroups']:
         lines.append(key(g))
         for t in g['tests']:

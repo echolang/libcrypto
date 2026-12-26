@@ -15,20 +15,19 @@
 
 #[module: "libcrypto"]
 #[version: "0.3.3"] // x-release-please-version
+#[epm::echoc: ">=0.19.0"]
 #[epm::license: "MIT"]
 #[epm::description: "authenticated encryption, signatures, key exchange, blake2b, argon2id, sha512, sha256, sha1, md5, hmac and es256/rs256 verification for echolang"]
 
-#[sources: "src/*.eco"]
+#[sources: ["src/*.eco", "laws/*.eco"]]
 
 #[cc: sources "c/*.c"]
 #[cc: include "c/include"]
 #[cc: flag "-O2"]
 
-// BCryptGenRandom lives in bcrypt, which is not on echoc's default windows link line; micro-ecc's
-// own generator, which the verify-only build never calls, still names advapi32
+// BCryptGenRandom lives in bcrypt, which is not on echoc's default windows link line
 #[if: os == windows]
 #[link: lib "bcrypt"]
-#[link: lib "advapi32"]
 #[end]
 
 #[target: test] {

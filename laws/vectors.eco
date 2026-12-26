@@ -1,0 +1,29 @@
+/**
+ * The published test vectors, as laws: each digest is the one its standard
+ * lists for that message (FIPS 180-4 examples, RFC 1321 §A.5, RFC 4231 §4.2
+ * and §4.3).
+ */
+
+namespace crypto;
+
+// each is a plain name rather than one filed under the hash, so no call reads a vector as a contract
+
+// FIPS 180-4's two-block example: 448 bits, so its padding needs a second block
+internal const string LAW_TWO_BLOCKS = 'abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq';
+
+law sha256_empty() => hex(sha256('')) == 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+law sha256_abc() => hex(sha256('abc')) == 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+law sha256_two_blocks() => hex(sha256(LAW_TWO_BLOCKS)) == '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1';
+law sha1_abc() => hex(sha1('abc')) == 'a9993e364706816aba3e25717850c26c9cd0d89d';
+law sha1_two_blocks() => hex(sha1(LAW_TWO_BLOCKS)) == '84983e441c3bd26ebaae4aa1f95129e5e54670f1';
+law md5_empty() => hex(md5('')) == 'd41d8cd98f00b204e9800998ecf8427e';
+law md5_abc() => hex(md5('abc')) == '900150983cd24fb0d6963f7d28e17f72';
+law hmacSha256_rfc4231_one() => hex(hmacSha256("\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b\x0b", 'Hi There'))
+    == 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7';
+law hmacSha256_rfc4231_two() => hex(hmacSha256('Jefe', 'what do ya want for nothing?'))
+    == '5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843';
+
+// a digest is as long as its hash's, whatever the message
+law Sha256State::digest::size(const Sha256State& $s) => $s->digest()->size() == 32;
+law Sha1State::digest::size(const Sha1State& $s) => $s->digest()->size() == 20;
+law Md5State::digest::size(const Md5State& $s) => $s->digest()->size() == 16;

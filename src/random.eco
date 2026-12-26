@@ -11,7 +11,7 @@ public enum RandomError
 {
     /**
      * The kernel refused to hand out random bytes. `$code` is what the call
-     * returned.
+     * returned, or 0 on a platform this module has no source for.
      */
     case unavailable(int64 $code);
 }
@@ -184,6 +184,9 @@ internal function fill(ptr<uint8> $buf, usize $n) : status<RandomError>
 
         $filled = $filled + ($chunk as usize);
     }
+#[else]
+    // no source of randomness here, and `.ok` would pass off unwritten memory as a key
+    return .error(.unavailable(0));
 #[end]
 
     return .ok;

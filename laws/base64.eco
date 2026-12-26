@@ -1,0 +1,132 @@
+/**
+ * Laws for the base64 alphabets. The encoder writes `letter`, the decoder
+ * reads `sextet`, and these say the two are each other's inverse on every
+ * byte, in both alphabets, so no value is spelled twice and no character
+ * decodes to two values.
+ */
+
+namespace crypto;
+
+law letter::undone(uint8 $v, bool $url) where $v < 64 => sextet(letter($v, $url), $url) == $v
+{
+    if ($v < 26) {
+    } else if ($v < 52) {
+    } else if ($v < 62) {
+    } else if ($url) {
+    } else {
+    }
+}
+
+law sextet::undone(uint8 $c, bool $url) => sextet($c, $url) != 255 ==> letter(sextet($c, $url), $url) == $c
+{
+    if ($c >= 65 && $c <= 90) {
+    } else if ($c >= 97 && $c <= 122) {
+    } else if ($c >= 48 && $c <= 57) {
+    } else if ($url) {
+    } else {
+    }
+}
+
+law sextet::range(uint8 $c, bool $url) => sextet($c, $url) < 64 || sextet($c, $url) == 255;
+
+// decode64 takes `=` and whitespace before it asks sextet, which is only sound if neither is a digit
+law sextet::padding_is_not_a_digit(bool $url) => sextet(61, $url) == 255;
+
+law sextet::whitespace_is_not_a_digit(bool $url)
+    => sextet(32, $url) == 255 && sextet(9, $url) == 255 && sextet(10, $url) == 255 && sextet(13, $url) == 255;
+
+law letter::alphabets_agree(uint8 $v) where $v < 62 => letter($v, false) == letter($v, true);
+
+law encode64::size(string $raw, bool $url)
+    => encode64($raw, $url, true)->size() == ($raw->size() + 2) / 3 * 4
+{
+    groups64::size($raw, $url);
+    tail64::padded($raw, $url);
+}
+
+law encode64::size_unpadded(string $raw, bool $url) where $raw->size() < LAW_TEXT_LIMIT
+    => encode64($raw, $url, false)->size() == ($raw->size() * 4 + 2) / 3
+{
+    encode64::joined($raw, $url, false);
+    groups64::size($raw, $url);
+    tail64::unpadded($raw, $url);
+}
+
+law encode64::spelled_out(string $raw, bool $url, bool $pad) where $raw->size() % 3 == 0
+    => encode64($raw, $url, $pad) == encoded($raw->view(), $url)
+{
+    groups64::spelled_out($raw, $url);
+    tail64::none($raw, $url, $pad);
+}
+
+// the groups' digits and the tail's, one after the other
+law encode64::joined(string $raw, bool $url, bool $pad)
+    => encode64($raw, $url, $pad)->size() == groups64($raw, $url)->size() + tail64($raw, $url, $pad)->size();
+
+law groups64::size(string $raw, bool $url) => groups64($raw, $url)->size() == $raw->size() / 3 * 4;
+
+law groups64::spelled_out(string $raw, bool $url)
+    => groups64($raw, $url) == encoded($raw->sub(0, $raw->size() - $raw->size() % 3), $url);
+
+law tail64::size(string $raw, bool $url, bool $pad) => tail64($raw, $url, $pad)->size() <= 4;
+
+law tail64::padded(string $raw, bool $url) => tail64($raw, $url, true)->size() == ($raw->size() + 2) / 3 * 4 - $raw->size() / 3 * 4;
+
+law tail64::unpadded(string $raw, bool $url) => tail64($raw, $url, false)->size() == ($raw->size() % 3 * 4 + 2) / 3;
+
+law tail64::none(string $raw, bool $url, bool $pad) where $raw->size() % 3 == 0 => tail64($raw, $url, $pad) == '';
+
+// the first digits are those of the whole groups of three, whatever the tail and the padding
+law encode64::groups(string $raw, bool $url, bool $pad)
+    => encode64($raw, $url, $pad)->sub(0, ($raw->size() - $raw->size() % 3) / 3 * 4)
+        == encoded($raw->sub(0, $raw->size() - $raw->size() % 3), $url)
+{
+    groups64::size($raw, $url);
+    groups64::spelled_out($raw, $url);
+    tail64::size($raw, $url, $pad);
+}
+
+law encoded::alphabet(string::view $s, bool $url) => alphabet64(encoded($s, $url), $url)
+{
+    law::decreases($s->size);
+
+    if ($s->size >= 3) {
+        encoded::alphabet($s->sub(0, $s->size - 3), $url);
+    }
+}
+
+/**
+ * What `encode64` writes for the whole groups of three bytes in `$s`, read
+ * from the last group back. A `law function`: only the laws and the invariant in
+ * `encode64` call it.
+ */
+internal law function encoded(string::view $s, bool $url) : string
+{
+    if ($s->size < 3) {
+        return '';
+    }
+
+    $out = encoded($s->sub(0, $s->size - 3), $url);
+    uint32 $w = (($s->byte($s->size - 3) as uint32) << 16) | (($s->byte($s->size - 2) as uint32) << 8)
+        | ($s->byte($s->size - 1) as uint32);
+
+    $out->push(letter((($w >> 18) & 63) as uint8, $url));
+    $out->push(letter((($w >> 12) & 63) as uint8, $url));
+    $out->push(letter((($w >> 6) & 63) as uint8, $url));
+    $out->push(letter(($w & 63) as uint8, $url));
+    return $out;
+}
+
+/**
+ * Whether every byte of `$t` is a digit of the alphabet or the padding. A
+ * `law function`.
+ */
+internal law function alphabet64(string::view $t, bool $url) : bool
+{
+    if ($t->size == 0) {
+        return true;
+    }
+
+    uint8 $c = $t->byte($t->size - 1);
+    return (sextet($c, $url) != 255 || $c == 61) && alphabet64($t->sub(0, $t->size - 1), $url);
+}

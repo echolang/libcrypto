@@ -1,17 +1,75 @@
-use crypto::{RsaKey, verifyRs256};
+use crypto::{RsaKey, RsaKeyError, verifyRs256};
+
+/**
+ * The fields of line `$at` of the Wycheproof rs256 file, split on spaces.
+ */
+internal function rs256Line(usize $at) : array<string>
+{
+    $line = str::lines(RS256)->owned()[$at];
+
+    return str::split($line, ' ')->owned();
+}
 
 // the 2048-bit modulus of the first Wycheproof rs256 group
 internal function wycheproofModulus() : string
 {
-    string $line = str::lines(RS256)->owned()[1];
-    array<string> $f = str::split($line, ' ')->owned();
+    return raw(rs256Line(1)[1]);
+}
 
-    return raw($f[1]);
+/**
+ * The key of the first Wycheproof rs256 group.
+ */
+internal function wycheproofKey() : RsaKey
+{
+    $key = guard RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010001'));
+
+    return $key;
+}
+
+/**
+ * The big-endian sum of `$a` and `$b`, both the same size, which it has to
+ * fit in.
+ */
+internal function plus(const string& $a, const string& $b) : string
+{
+    array<uint8> $sum = arr::room<uint8>($a->size());
+    uint32 $carry = 0;
+    usize $i = $a->size();
+
+    while ($i > 0) {
+        $i = $i - 1;
+
+        uint32 $t = ($a->byte($i) as uint32) + ($b->byte($i) as uint32) + $carry;
+
+        $sum->push(($t & 255) as uint8);
+        $carry = $t >> 8;
+    }
+    assert($carry == 0);
+
+    string $out = '';
+
+    while (!$sum->empty()) {
+        $out->push($sum->pop());
+    }
+    return $out;
+}
+
+/**
+ * The reason `restore` gave for refusing `$modulus` and `$exponent`, as a
+ * sentence, or `accepted` when it took them.
+ */
+internal function refusal(const string& $modulus, const string& $exponent) : string
+{
+    guard RsaKey::restore(modulus: $modulus, exponent: $exponent) else ($e) {
+        return "{$e}";
+    }
+
+    return 'accepted';
 }
 
 test rs256_key_round_trips_its_numbers
 {
-    RsaKey $key = guard RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010001'));
+    $key = wycheproofKey();
 
     assert($key->bits() == 2048);
     assert($key->exponent() == raw('010001'));
@@ -21,26 +79,70 @@ test rs256_key_round_trips_its_numbers
 
 test rs256_refuses_weak_or_broken_keys
 {
-    // 1024 bits
-    assert(RsaKey::restore(modulus: raw(str::repeat('ff', 128)), exponent: raw('010001')) == null);
-    // even modulus
-    string $even = str::repeat('ff', 255);
+    $n = wycheproofModulus();
+    $ones = str::repeat('ff', 255);
 
-    $even->append('fe');
-    assert(RsaKey::restore(modulus: raw($even), exponent: raw('010001')) == null);
+    assert(refusal(raw(str::repeat('ff', 128)), raw('010001')) == 'the RSA modulus has 1024 bits, fewer than the 2048 a key needs');
+    assert(refusal(raw(str::repeat('ff', 1025)), raw('010001')) == 'the RSA modulus has 8200 bits, more than the 8192 this library takes');
+    assert(refusal(raw("{$ones}fe"), raw('010001')) == 'the RSA modulus is even');
     // even, too small and zero exponents
-    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010000')) == null);
-    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('01')) == null);
-    assert(RsaKey::restore(modulus: wycheproofModulus(), exponent: '') == null);
+    assert(refusal($n, raw('010000')) == 'the RSA exponent is even, below 3 or longer than 32 bits');
+    assert(refusal($n, raw('01')) == 'the RSA exponent is even, below 3 or longer than 32 bits');
+    assert(refusal($n, '') == 'the RSA exponent is even, below 3 or longer than 32 bits');
+    assert(refusal($n, raw('010001')) == 'accepted');
+}
+
+test rs256_refusals_carry_the_modulus_size
+{
+    guard RsaKey::restore(modulus: raw(str::repeat('ff', 128)), exponent: raw('010001')) else ($e) {
+        $bits = match ($e) {
+            .tooSmall($got) => $got,
+            else => 0 as usize,
+        };
+
+        assert($bits == 1024);
+        return;
+    }
+
+    assert(false);
+}
+
+test rs256_refuses_exponents_over_32_bits
+{
+    $n = wycheproofModulus();
+    // n - 2 is odd, below n, and would make every verify a 2048-bit exponentiation
+    $huge = $n->sub(0, $n->size() - 1)->clone();
+
+    $huge->push($n->byte($n->size() - 1) - 2);
+    assert(refusal($n, $huge) == 'the RSA exponent is even, below 3 or longer than 32 bits');
+    // 33 bits is one too many, 32 is fine
+    assert(refusal($n, raw('0100000001')) == 'the RSA exponent is even, below 3 or longer than 32 bits');
+    assert(refusal($n, raw('ffffffff')) == 'accepted');
 }
 
 test rs256_refuses_signatures_of_the_wrong_size
 {
-    RsaKey $key = guard RsaKey::restore(modulus: wycheproofModulus(), exponent: raw('010001'));
+    $key = wycheproofKey();
 
     assert(!verifyRs256($key, 'message', ''));
     assert(!verifyRs256($key, 'message', str::repeat('a', 255)));
     assert(!verifyRs256($key, 'message', str::repeat('a', 257)));
-    // the modulus itself is not below the modulus
-    assert(!verifyRs256($key, 'message', $key->modulus()));
+}
+
+test rs256_refuses_a_signature_not_below_the_modulus
+{
+    $key = wycheproofKey();
+    // tcId 3, valid, and small enough that s + n still fits in 256 bytes
+    $tc = rs256Line(4);
+    $message = raw($tc[2]);
+    $s = raw($tc[3]);
+
+    assert($tc[0] == '3' && $tc[1] == 'v');
+    assert(verifyRs256($key, $message, $s));
+
+    // s + n opens to the same block as s, so only the range check refuses it
+    $lifted = plus($s, $key->modulus());
+
+    assert($lifted->size() == 256);
+    assert(!verifyRs256($key, $message, $lifted));
 }

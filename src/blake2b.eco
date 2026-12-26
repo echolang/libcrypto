@@ -120,3 +120,10 @@ private function checkedKey(const string& $key) : string
 
     return $key;
 }
+
+// the longest digest and key BLAKE2b takes
+private const usize LAW_BLAKE2B_LONGEST = 64;
+
+// a size and a key in range go through as they are
+law checkedSize::passes(usize $s) where $s >= 1, $s <= LAW_BLAKE2B_LONGEST => checkedSize($s) == $s;
+law checkedKey::passes(string $k) where !$k->empty(), $k->size() <= LAW_BLAKE2B_LONGEST => checkedKey($k) == $k;
