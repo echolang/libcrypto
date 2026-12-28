@@ -1,0 +1,10 @@
+namespace crypto;
+
+// a text length whose double still fits a usize
+internal const usize LAW_DOUBLED_LIMIT = 0x4000000000000000;
+// a text length whose four thirds, rounded up to whole groups, still fit a usize
+internal const usize LAW_TEXT_LIMIT = 0x1000000000000000;
+// a block size with room left over for the padding sums
+internal const usize LAW_BLOCK_LIMIT = 0x7000000000000000;
+// a number's byte length or limb count whose bit count still fits a usize
+internal const usize LAW_NUMBER_LIMIT = 0x100000000000000;

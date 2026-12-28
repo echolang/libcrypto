@@ -1,0 +1,1 @@
+micro-ecc v1.1 (24c60e243580c7868f4334a1ba3123481fe1aa48), https://github.com/kmackay/micro-ecc, unmodified; only the portable C, no assembly

@@ -1,0 +1,12 @@
+/**
+ * The law that makes key exchange agree: both sides hash the same
+ * transcript, whichever public key is theirs and whichever is the peer's.
+ */
+
+namespace crypto;
+
+law transcript::symmetric(string $mine, string $theirs) => transcript($mine, $theirs) == transcript($theirs, $mine);
+
+// and both keys go in, whole: nothing is dropped from what is hashed
+law transcript::is_a_concatenation(string $mine, string $theirs)
+    => transcript($mine, $theirs) == $mine->concat($theirs) || transcript($mine, $theirs) == $theirs->concat($mine);

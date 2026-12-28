@@ -4,7 +4,9 @@ Echo's standard library has files, strings, and a hashmap hash. It does not have
 
 Authenticated encryption, signatures, key exchange, BLAKE2b, and Argon2id come from [Monocypher](https://monocypher.org), vendored under `c/` and compiled with the module. SHA-256, SHA-1, MD5, HMAC-SHA256, HMAC-SHA1, hex, and the constant-time compare are pure Echo. Randomness comes from libc. There is no OpenSSL to install, and there is no libsodium. The C travels with the module.
 
-I picked Monocypher's set on purpose: XChaCha20-Poly1305, Ed25519, X25519, BLAKE2b, Argon2id. The boring, boringly correct modern ones. If a protocol names AES-GCM or RSA, this is not the library.
+I picked Monocypher's set on purpose: XChaCha20-Poly1305, Ed25519, X25519, BLAKE2b, Argon2id. The boring, boringly correct modern ones. If a protocol wants you to encrypt with AES-GCM or sign with RSA, this is not the library.
+
+The one exception is checking signatures other people made. Security keys, passkeys and token issuers sign with ES256 (ECDSA on P-256) and RS256 (RSA), and you do not get to pick. So there is `verifyEs256` and `verifyRs256`, and nothing that signs with them.
 
 ## A complete pass
 
@@ -106,7 +108,7 @@ if (!verify($key->publicKey(), 'hello', $sig)) {
 }
 ```
 
-`sign` is deterministic: the same key and message always give the same signature. It does not fail. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
+`sign` is deterministic: the same key and message always give the same signature. It does not fail on a key from `generate` or `restore`. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
 
 The whole secret is the 32 byte seed. Store `$key->seed()`. `restore` rebuilds the key from those 32 bytes, and hands back `null` when the seed is the wrong size:
 
@@ -123,6 +125,40 @@ crypto::SEED_BYTES        // 32
 crypto::PUBLIC_KEY_BYTES  // 32
 crypto::SIGNATURE_BYTES   // 64
 ```
+
+## Verifying ES256 and RS256
+
+Passkeys and hardware keys mostly sign with ES256, Windows Hello with RS256, and so do plenty of JWT issuers. You hold their public key and check what they sent:
+
+```echo
+use crypto::{P256Key, RsaKey, verifyEs256, verifyRs256};
+
+P256Key $key = guard P256Key::restore(x: $x, y: $y) else {
+    die('not a point on P-256');
+}
+
+if (!verifyEs256($key, $signedBytes, $derSignature)) {
+    die('not signed by that key');
+}
+```
+
+`restore` checks the point is on the curve, so a key it hands you is a real one. A bare `P256Key $key;` holds no point at all and verifies nothing. `P256Key::restore(point:)` takes the 65 byte `04 || x || y` form instead. The signature is DER, `SEQUENCE { r, s }`, the way WebAuthn and X.509 carry it, and only strict DER counts. A JWS carries the raw 64 byte `r || s`, so that has its own overload: `verifyEs256($key, $msg, raw: $sig)`.
+
+Strict DER is about the encoding, not about which of the two valid signatures you got. ECDSA's `(r, s)` and `(r, n - s)` both check out, and both verify here. WebAuthn does not ask for low-S, so neither does this. If your protocol treats signatures as unique, normalize `s` yourself.
+
+RSA is the same shape:
+
+```echo
+RsaKey $key = guard RsaKey::restore(modulus: $n, exponent: $e) else ($why) {
+    die("not a usable RSA key: {$why}");
+}
+
+bool $ok = verifyRs256($key, $signedBytes, $signature);
+```
+
+`restore` takes odd 2048 to 8192 bit moduli and odd exponents from 3 to 32 bits, so one verify costs at most 64 modular multiplications, whoever made the key. Anything else is an `RsaKeyError`: `tooSmall` and `tooLarge` carry the modulus size, `evenModulus` and `badExponent` say the rest, and `"{$why}"` reads as a sentence. `verifyRs256` opens the signature and compares the whole block against the one the message must give, in constant time. It never parses padding, so there is no padding parser to get wrong.
+
+The P-256 arithmetic is [micro-ecc](https://github.com/kmackay/micro-ecc) v1.1, vendored unmodified under `c/uecc` and built with every other curve compiled out. The RSA arithmetic is a small pure-Echo bignum. Neither signs, and neither handles a secret.
 
 ## Key exchange
 
@@ -316,15 +352,15 @@ Unequal lengths are unequal, and the length itself is not treated as a secret. `
 
 Three shapes, on purpose.
 
-A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `SigningKey::generate`, `ExchangeKey::generate`. `guard` is the short way through.
+A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `SigningKey::generate`, `ExchangeKey::generate`, `RsaKey::restore`. `guard` is the short way through.
 
-A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyPassword`, `equal`. Wrong size, malformed PHC, a flipped bit: no.
+A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyEs256`, `verifyRs256`, `verifyPassword`, `equal`. Wrong size, malformed PHC, a flipped bit: no.
 
-Absence of a well-formed value is `null`: `SigningKey::restore`, `ExchangeKey::restore`, `unhex`. `guard` unwraps those too.
+Absence of a well-formed value is `null`: `SigningKey::restore`, `ExchangeKey::restore`, `P256Key::restore`, `unhex`. `guard` unwraps those too.
 
-A BLAKE2b size or key outside 1 to 64 is a `die`. So is running out of memory for a BLAKE2b context. Those are bugs in the caller, or the machine is done.
+A BLAKE2b size or key outside 1 to 64 is a `die`. So is running out of memory for a BLAKE2b context, and so is calling `sign` or `agree` on a bare `SigningKey $key;` or `ExchangeKey $key;` that never came from `generate` or `restore`. Those are bugs in the caller, or the machine is done.
 
-There is no `str::from` on the error enums yet, so interpolating one is not a sentence. Match the case you care about.
+Only `RsaKeyError` has a `str::from` so far, so `"{$why}"` reads as a sentence there. For the other error enums, match the case you care about.
 
 ## Testing
 
@@ -332,7 +368,7 @@ There is no `str::from` on the error enums yet, so interpolating one is not a se
 echoc test
 ```
 
-RFC vectors for XChaCha20-Poly1305, Ed25519, X25519, BLAKE2b, SHA-256, SHA-512, SHA-1, MD5, HMAC. PHP-made Argon2id strings. libsodium's session-key construction. Flipping every byte of a sealed message and a signature. No network, no extra packages. The C is the copy under `c/`.
+RFC vectors for XChaCha20-Poly1305, Ed25519, X25519, BLAKE2b, SHA-256, SHA-512, SHA-1, MD5, HMAC, and RFC 6979 for ES256. Every Wycheproof case for ES256 (DER and raw) and RS256 with 2048-bit keys, embedded from `tests/vectors/` (`gen.py` rebuilds them). PHP-made Argon2id strings. libsodium's session-key construction. Flipping every byte of a sealed message and a signature. No network, no extra packages. The C is the copy under `c/`.
 
 One password test hashes at the standard 64 MiB cost. The rest of that file uses a cheap one, so the suite stays a couple of seconds.
 
@@ -340,7 +376,8 @@ One password test hashes at the standard 64 MiB cost. The rest of that file uses
 
 These are deliberate postponements, not accidents.
 
-- **AES, RSA, NIST curves.** Monocypher's set. A protocol that names those needs a different library.
+- **AES, signing with RSA or NIST curves, PS256, ES384.** Verifying ES256 and RS256 is here, for the keys other people hold. Making those signatures is not.
+- **Four Wycheproof ES256 cases.** micro-ecc v1.1 refuses two valid signatures built to hit a corner of its Shamir ladder (`EdgeCaseShamirMultiplication` and an extreme `k`), in both encodings. An honest signer hits that with odds near 2^-256, and it only ever refuses. The test pins those four tcIds, so any other disagreement still fails.
 - **Incremental SHA-512 and incremental HMAC.** One-shot today. `Blake2b`, `Sha256`, `Sha1`, and `Md5` already take `update`.
 - **HKDF as a named function.** Keyed BLAKE2b covers "turn this secret into this many bytes."
 - **Hashing a file for you.** Feed the hasher. `std::io` already opens files.
@@ -354,6 +391,8 @@ These are deliberate postponements, not accidents.
 |---|---|
 | `src/aead.eco` | `seal`, `open`, `secretKey`, XChaCha20-Poly1305 |
 | `src/sign.eco` | `SigningKey`, `verify`, Ed25519 |
+| `src/p256.eco` | `P256Key`, `verifyEs256`, the strict DER signature reader |
+| `src/rsa.eco` `src/bigint.eco` | `RsaKey`, `verifyRs256`, the bignum behind it |
 | `src/kx.eco` | `ExchangeKey`, X25519, the session-key hash |
 | `src/password.eco` | Argon2id, PHC parse, `hashPassword` / `verifyPassword` |
 | `src/blake2b.eco` | one-shot and incremental BLAKE2b, keyed and not |
@@ -364,7 +403,9 @@ These are deliberate postponements, not accidents.
 | `src/hex.eco` `equal.eco` | hex, `unhex`, constant-time compare |
 | `src/monocypher.eco` | the `extern` block, `room` |
 | `src/bytes.eco` | rotates, endian reads, used by the Echo hashes |
+| `laws/*.eco` | what `echoc prove` checks: base64 and hex digits round-trip, rotates undo, words written big- or little-endian read back, the compare accumulator never drops a difference, hash padding fills one or two blocks, both sides of a key exchange hash the same transcript |
 | `c/monocypher.c` `c/monocypher-ed25519.c` | Loup Vaillant's Monocypher |
 | `c/shim.c` | Argon2 work area, BLAKE2b heap context, Ed25519 seed copy |
+| `c/p256.c` `c/uecc/` | micro-ecc v1.1, P-256 only, and the two calls Echo makes into it |
 
-This module is MIT. Monocypher under `c/` is BSD-2-Clause or CC0 and keeps its own licence file.
+This module is MIT. Monocypher under `c/` is BSD-2-Clause or CC0 and keeps its own licence file. micro-ecc under `c/uecc` is BSD-2-Clause, with its licence beside it.

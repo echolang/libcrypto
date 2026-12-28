@@ -1,0 +1,128 @@
+/**
+ * Laws for hex: `hex` writes `digit`, `unhex` reads `nibble`, and the two
+ * undo each other, digit by digit and string by string. Uppercase reads like
+ * lowercase. The string laws go through three functions written from the
+ * last byte back, the way a loop that has read the first `$i` bytes has read
+ * `$s->sub(0, $i)`: what `hex` writes, what `unhex` reads, and whether every
+ * byte is a digit.
+ */
+
+namespace crypto;
+
+law digit::undone(uint8 $v) where $v < 16 => nibble(digit($v)) == ($v as int32);
+
+law nibble::range(uint8 $c) => nibble($c) >= -1 && nibble($c) < 16;
+
+law nibble::lowercase(uint8 $c) where ($c >= 48 && $c <= 57) || ($c >= 97 && $c <= 102)
+    => digit(nibble($c) as uint8) == $c;
+
+law nibble::either_case(uint8 $c) where $c >= 65, $c <= 70 => nibble($c + 32) == nibble($c);
+
+law nibble::rejects(uint8 $c) => nibble($c) == -1 <==> !(($c >= 48 && $c <= 57) || ($c >= 97 && $c <= 102) || ($c >= 65 && $c <= 70));
+
+// the reserve in hex asks for twice the input, which has to fit in a usize
+law hex::doubles(string $raw) => hex($raw)->size() == $raw->size() + $raw->size();
+
+law unhex::half(string $t) where $t->size() < LAW_TEXT_LIMIT => unhex($t) == null || (unhex($t) ?? '')->size() == $t->size() / 2;
+
+law hex::spelled_out(string $raw) => hex($raw) == hexed($raw->view());
+
+law unhex::reads(string $t) => unhex($t) == null || (unhex($t) ?? '') == unhexed($t->view());
+
+law unhex::rejects(string $t) => (unhex($t) == null) == ($t->size() % 2 != 0 || !spelled($t->view()));
+
+law hex::read_back(string $x) where $x->size() < LAW_DOUBLED_LIMIT => unhex(hex($x)) != null
+{
+    hex::spelled_out($x);
+    hexed::size($x->view());
+    hexed::spelled($x->view());
+    unhex::rejects(hex($x));
+}
+
+// what `unhex` answers for what `hex` wrote is the string it was handed
+law hex::round_trip(string $x) where $x->size() < LAW_DOUBLED_LIMIT => (unhex(hex($x)) ?? '') == $x
+{
+    hex::read_back($x);
+    hex::spelled_out($x);
+    hexed::size($x->view());
+    unhex::reads(hex($x));
+    hexed::undone($x->view());
+}
+
+law hexed::size(string::view $x) => hexed($x)->size() == $x->size + $x->size
+{
+    law::decreases($x->size);
+
+    if ($x->size > 0) {
+        hexed::size($x->sub(0, $x->size - 1));
+    }
+}
+
+law hexed::spelled(string::view $x) => spelled(hexed($x))
+{
+    law::decreases($x->size);
+
+    if ($x->size > 0) {
+        hexed::size($x->sub(0, $x->size - 1));
+        hexed::spelled($x->sub(0, $x->size - 1));
+    }
+}
+
+law hexed::undone(string::view $x) => unhexed(hexed($x)) == $x
+{
+    law::decreases($x->size);
+
+    if ($x->size > 0) {
+        uint8 $last = $x->byte($x->size - 1);
+
+        hexed::size($x->sub(0, $x->size - 1));
+        hexed::undone($x->sub(0, $x->size - 1));
+        assert(((nibble(digit($last >> 4)) << 4) | nibble(digit($last & 15))) as uint8 == $last);
+    }
+}
+
+/**
+ * What `hex` writes for `$s`, two digits a byte. A `law function`: only the laws and
+ * the invariant in `hex` call it, and no build runs it.
+ */
+internal law function hexed(string::view $s) : string
+{
+    if ($s->size == 0) {
+        return '';
+    }
+
+    $out = hexed($s->sub(0, $s->size - 1));
+    uint8 $b = $s->byte($s->size - 1);
+
+    $out->push(digit($b >> 4));
+    $out->push(digit($b & 15));
+    return $out;
+}
+
+/**
+ * The bytes the pairs of `$t` spell, whether or not each is a digit. A `law function`:
+ * only the laws and the invariant in `unhex` call it.
+ */
+internal law function unhexed(string::view $t) : string
+{
+    if ($t->size < 2) {
+        return '';
+    }
+
+    $out = unhexed($t->sub(0, $t->size - 2));
+    $out->push(((nibble($t->byte($t->size - 2)) << 4) | nibble($t->byte($t->size - 1))) as uint8);
+    return $out;
+}
+
+/**
+ * Whether every byte of the pairs of `$t` is a hex digit. A `law function`: only the
+ * laws and the invariant in `unhex` call it.
+ */
+internal law function spelled(string::view $t) : bool
+{
+    if ($t->size < 2) {
+        return true;
+    }
+
+    return nibble($t->byte($t->size - 2)) >= 0 && nibble($t->byte($t->size - 1)) >= 0 && spelled($t->sub(0, $t->size - 2));
+}

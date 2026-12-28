@@ -10,7 +10,7 @@ namespace crypto;
  */
 public function base64(const string& $raw) : string
 {
-    return encode64($raw, BASE64, true);
+    return encode64($raw, false, true);
 }
 
 /**
@@ -19,7 +19,7 @@ public function base64(const string& $raw) : string
  */
 public function base64url(const string& $raw) : string
 {
-    return encode64($raw, BASE64URL, false);
+    return encode64($raw, true, false);
 }
 
 /**
@@ -41,13 +41,22 @@ public function unbase64url(const string& $text) : string?
     return decode64($text, true);
 }
 
-internal const string BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
-internal const string BASE64URL = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+/**
+ * Base64 of `$raw`, in the url alphabet when `$url` is set, with `=`
+ * padding when `$pad` is set: its whole groups of three, then what is left.
+ */
+internal function encode64(const string& $raw, bool $url, bool $pad) : string
+{
+    $out = groups64($raw, $url);
+    $out->append(tail64($raw, $url, $pad));
+    return $out;
+}
 
 /**
- * Base64 of `$raw` in `$alphabet`, with `=` padding when `$pad` is set.
+ * The digits of the whole groups of three bytes in `$raw`, four a group,
+ * with room for the tail `encode64` appends.
  */
-internal function encode64(const string& $raw, const string& $alphabet, bool $pad) : string
+internal function groups64(const string& $raw, bool $url) : string
 {
     $out = '';
     usize $n = $raw->size();
@@ -56,28 +65,44 @@ internal function encode64(const string& $raw, const string& $alphabet, bool $pa
     $out->reserve(($n + 2) / 3 * 4);
 
     while ($i + 3 <= $n) {
+        law::invariant($i <= $n && $i % 3 == 0);
+        law::invariant($out->size() == $i / 3 * 4);
+        law::invariant($out == encoded($raw->sub(0, $i), $url));
+        law::decreases($n - $i);
         uint32 $w = (($raw->byte($i) as uint32) << 16) | (($raw->byte($i + 1) as uint32) << 8) | ($raw->byte($i + 2) as uint32);
-        $out->push($alphabet->byte((($w >> 18) & 63) as usize));
-        $out->push($alphabet->byte((($w >> 12) & 63) as usize));
-        $out->push($alphabet->byte((($w >> 6) & 63) as usize));
-        $out->push($alphabet->byte(($w & 63) as usize));
+        $out->push(letter((($w >> 18) & 63) as uint8, $url));
+        $out->push(letter((($w >> 12) & 63) as uint8, $url));
+        $out->push(letter((($w >> 6) & 63) as uint8, $url));
+        $out->push(letter(($w & 63) as uint8, $url));
         $i = $i + 3;
     }
 
-    usize $rest = $n - $i;
-    if ($rest == 1) {
+    return $out;
+}
+
+/**
+ * The digits of the one or two bytes of `$raw` past its whole groups, and
+ * the padding when `$pad` is set. Empty when there are none.
+ */
+internal function tail64(const string& $raw, bool $url, bool $pad) : string
+{
+    $out = '';
+    usize $n = $raw->size();
+    usize $i = $n - $n % 3;
+
+    if ($n - $i == 1) {
         uint32 $w = ($raw->byte($i) as uint32) << 16;
-        $out->push($alphabet->byte((($w >> 18) & 63) as usize));
-        $out->push($alphabet->byte((($w >> 12) & 63) as usize));
+        $out->push(letter((($w >> 18) & 63) as uint8, $url));
+        $out->push(letter((($w >> 12) & 63) as uint8, $url));
         if ($pad) {
             $out->append('==');
         }
     }
-    if ($rest == 2) {
+    if ($n - $i == 2) {
         uint32 $w = (($raw->byte($i) as uint32) << 16) | (($raw->byte($i + 1) as uint32) << 8);
-        $out->push($alphabet->byte((($w >> 18) & 63) as usize));
-        $out->push($alphabet->byte((($w >> 12) & 63) as usize));
-        $out->push($alphabet->byte((($w >> 6) & 63) as usize));
+        $out->push(letter((($w >> 18) & 63) as uint8, $url));
+        $out->push(letter((($w >> 12) & 63) as uint8, $url));
+        $out->push(letter((($w >> 6) & 63) as uint8, $url));
         if ($pad) {
             $out->append('=');
         }
@@ -141,7 +166,11 @@ private function decode64(const string& $text, bool $url) : string?
     return $out;
 }
 
-private function sextet(uint8 $c, bool $url) : uint8
+/**
+ * The value of the base64 digit `$c`, in the url alphabet when `$url` is
+ * set, or 255 when `$c` is not a digit there.
+ */
+internal function sextet(uint8 $c, bool $url) : uint8
 {
     if ($c >= 65 && $c <= 90) {
         return $c - 65;
@@ -168,4 +197,31 @@ private function sextet(uint8 $c, bool $url) : uint8
         return 63;
     }
     return 255;
+}
+
+/**
+ * The base64 digit for the value `$v`, which is below 64, in the url
+ * alphabet when `$url` is set.
+ */
+internal function letter(uint8 $v, bool $url) : uint8
+{
+    if ($v < 26) {
+        return $v + 65;
+    }
+    if ($v < 52) {
+        return $v + 71;
+    }
+    if ($v < 62) {
+        return $v - 4;
+    }
+    if ($v == 62) {
+        if ($url) {
+            return 45;
+        }
+        return 43;
+    }
+    if ($url) {
+        return 95;
+    }
+    return 47;
 }

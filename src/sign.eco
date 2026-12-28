@@ -58,33 +58,57 @@ public struct SigningKey
     }
 
     /**
-     * The 32 byte seed. Keep it secret; it is the whole key.
+     * The 32 byte seed. Keep it secret; it is the whole key. Empty for a key
+     * that came from neither `generate` nor `restore`.
      */
     public const function seed() : string
     {
+        if (!$this->restored()) {
+            return '';
+        }
+
         return $this->secret->sub(0, SEED_BYTES);
     }
 
     /**
-     * The 32 byte public key, the half you hand out.
+     * The 32 byte public key, the half you hand out. Empty for a key that
+     * came from neither `generate` nor `restore`.
      */
     public const function publicKey() : string
     {
+        if (!$this->restored()) {
+            return '';
+        }
+
         return $this->secret->sub(SEED_BYTES, PUBLIC_KEY_BYTES);
     }
 
     /**
      * The 64 byte signature of `$message`. Deterministic: the same key and
-     * message always give the same signature.
+     * message always give the same signature. Dies for a key that came from
+     * neither `generate` nor `restore`, which has nothing to sign with.
      */
     public const function sign(const string& $message) : string
     {
+        if (!$this->restored()) {
+            die('crypto: this SigningKey holds no key, use generate or restore');
+        }
+
         $out = '';
         $p = room($out, SIGNATURE_BYTES);
 
         c_ed25519_sign($p, $this->secret->data(), $message->data(), $message->size());
         $out->commit(SIGNATURE_BYTES);
         return $out;
+    }
+
+    /**
+     * Whether this key holds a secret, which only `generate` and `restore`
+     * give it. A declared `SigningKey $k;` holds none.
+     */
+    private const function restored() : bool
+    {
+        return $this->secret->size() == SECRET_KEY_BYTES;
     }
 }
 

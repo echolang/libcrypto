@@ -9,17 +9,17 @@ namespace crypto;
  */
 public function hex(const string& $raw) : string
 {
-    $digits = '0123456789abcdef';
     $out = '';
     usize $i = 0;
 
     $out->reserve($raw->size() * 2);
 
     while ($i < $raw->size()) {
+        law::invariant($i <= $raw->size() && $out->size() == $i + $i && $out == hexed($raw->sub(0, $i)));
         uint8 $b = $raw->byte($i);
 
-        $out->push($digits->byte(($b >> 4) as usize));
-        $out->push($digits->byte(($b & 15) as usize));
+        $out->push(digit($b >> 4));
+        $out->push(digit($b & 15));
         $i = $i + 1;
     }
 
@@ -28,7 +28,9 @@ public function hex(const string& $raw) : string
 
 /**
  * The raw bytes spelled by the hex in `$text`, either case. Null when the
- * length is odd or a character is not a hex digit.
+ * length is odd or a character is not a hex digit. Every pair is read before
+ * the answer is given, a digit that is not one marking `$bad` negative, so
+ * the loop is one a law can follow to the end.
  */
 public function unhex(const string& $text) : string?
 {
@@ -38,25 +40,32 @@ public function unhex(const string& $text) : string?
 
     $out = '';
     usize $i = 0;
+    int32 $bad = 0;
 
     $out->reserve($text->size() / 2);
 
     while ($i < $text->size()) {
+        law::invariant($i <= $text->size() && $i % 2 == 0 && $out->size() == $i / 2
+            && $out == unhexed($text->sub(0, $i)) && ($bad >= 0) == spelled($text->sub(0, $i)));
         int32 $hi = nibble($text->byte($i));
         int32 $lo = nibble($text->byte($i + 1));
 
-        if ($hi < 0 || $lo < 0) {
-            return null;
-        }
-
+        $bad = $bad | $hi | $lo;
         $out->push((($hi << 4) | $lo) as uint8);
         $i = $i + 2;
+    }
+
+    if ($bad < 0) {
+        return null;
     }
 
     return $out;
 }
 
-private function nibble(uint8 $c) : int32
+/**
+ * The value of the hex digit `$c`, either case, or -1 when `$c` is not one.
+ */
+internal function nibble(uint8 $c) : int32
 {
     if ($c >= 48 && $c <= 57) {
         return ($c as int32) - 48;
@@ -71,4 +80,16 @@ private function nibble(uint8 $c) : int32
     }
 
     return -1;
+}
+
+/**
+ * The lowercase hex digit for the value `$v`, which is below 16.
+ */
+internal function digit(uint8 $v) : uint8
+{
+    if ($v < 10) {
+        return $v + 48;
+    }
+
+    return $v + 87;
 }

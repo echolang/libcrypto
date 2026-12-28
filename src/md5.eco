@@ -12,10 +12,10 @@ namespace crypto;
  * The MD5 chaining state. It sits above `Md5` because a struct's
  * conformance is only seen from below its declaration.
  */
-internal struct Md5State : Compressor
+internal struct Md5State : Compressor<Md5State>
 {
     // floor(abs(sin(i + 1)) * 2^32)
-    internal static array<uint32> $k = [
+    internal static const array<uint32> $k = [
         0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
         0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
         0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
@@ -27,7 +27,7 @@ internal struct Md5State : Compressor
     ];
 
     // left rotate amounts, one row of four per round
-    internal static array<uint32> $s = [
+    internal static const array<uint32> $s = [
         7 as uint32, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
         5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
         4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
@@ -42,6 +42,11 @@ internal struct Md5State : Compressor
         $this->h[1] = 0xefcdab89;
         $this->h[2] = 0x98badcfe;
         $this->h[3] = 0x10325476;
+    }
+
+    public const function width() : usize
+    {
+        return 16;
     }
 
     public const function digest() : string
@@ -61,25 +66,26 @@ internal struct Md5State : Compressor
 
     public function compress(const string& $block, usize $at) : void
     {
-        fixed_array<uint32, 4>& $h = $this->h;
         const array<uint32>& $k = Md5State::$k;
         const array<uint32>& $s = Md5State::$s;
         fixed_array<uint32, 16> $m;
         usize $t = 0;
 
         while ($t < 16) {
+            law::invariant($t <= 16 && $at <= $block->size() && 64 <= $block->size() - $at);
             $m[$t] = readLE($block, $at + $t * 4, 4) as uint32;
             $t = $t + 1;
         }
 
-        uint32 $a = $h[0];
-        uint32 $b = $h[1];
-        uint32 $c = $h[2];
-        uint32 $d = $h[3];
+        uint32 $a = $this->h[0];
+        uint32 $b = $this->h[1];
+        uint32 $c = $this->h[2];
+        uint32 $d = $this->h[3];
 
         $t = 0;
 
         while ($t < 64) {
+            law::invariant($t <= 64 && $k->count() == 64 && $s->count() == 64);
             uint32 $f = 0;
             usize $g = 0;
 
@@ -102,14 +108,14 @@ internal struct Md5State : Compressor
             $a = $d;
             $d = $c;
             $c = $b;
-            $b = $b + rotl($f, $s[$t]);
+            $b = $b + rotl($f, $s[$t] & 31);
             $t = $t + 1;
         }
 
-        $h[0] = $h[0] + $a;
-        $h[1] = $h[1] + $b;
-        $h[2] = $h[2] + $c;
-        $h[3] = $h[3] + $d;
+        $this->h[0] = $this->h[0] + $a;
+        $this->h[1] = $this->h[1] + $b;
+        $this->h[2] = $this->h[2] + $c;
+        $this->h[3] = $this->h[3] + $d;
     }
 }
 
@@ -150,8 +156,5 @@ public class Md5 : Hasher
  */
 public function md5(const string& $data) : string
 {
-    $hasher = Md5();
-
-    $hasher->update($data);
-    return $hasher->finish();
+    return digestOf(Md5State(), true, $data);
 }

@@ -1,0 +1,15 @@
+/**
+ * Laws for P-256 keys. A declared `P256Key $k;` never went through
+ * `restore` and holds no point, so `x()` and `y()` have to answer something
+ * sane for it rather than read past the end.
+ */
+
+namespace crypto;
+
+law P256Key::x::size(const P256Key& $k) => $k->x()->size() == 0 || $k->x()->size() == P256_COORDINATE_BYTES;
+
+law P256Key::y::size(const P256Key& $k) => $k->y()->size() == 0 || $k->y()->size() == P256_COORDINATE_BYTES;
+
+law P256Key::x::with_y(const P256Key& $k) => $k->x()->empty() <==> $k->y()->empty();
+
+law derSignature::size(string $der) => derSignature($der) == null || (derSignature($der) ?? '')->size() == 64;

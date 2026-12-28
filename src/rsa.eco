@@ -1,0 +1,214 @@
+/**
+ * RSA signatures with PKCS#1 v1.5 padding and SHA-256 (RS256, RFC 8017
+ * 8.2.2), verify only. Windows Hello and TPM-backed WebAuthn authenticators
+ * sign with it, and so do most JWT issuers. The arithmetic is `Big`, pure Echo.
+ */
+
+namespace crypto;
+
+/**
+ * The smallest modulus `RsaKey::restore` takes, in bits.
+ */
+public const RSA_MIN_BITS = 2048;
+
+/**
+ * The largest modulus it takes. With the exponent held to 32 bits, this
+ * bounds what one verify costs, whoever made the key.
+ */
+public const RSA_MAX_BITS = 8192;
+
+/**
+ * The longest public exponent `RsaKey::restore` takes, in bits. Real keys
+ * use 65537; a longer exponent only makes every verify slower.
+ */
+public const RSA_MAX_EXPONENT_BITS = 32;
+
+// the 00 that ends the padding, then the DER of DigestInfo { AlgorithmIdentifier { sha256, NULL },
+// OCTET STRING (32 bytes) } without the digest
+private const SHA256_DIGEST_INFO = '003031300d060960864801650304020105000420';
+
+/**
+ * Why `RsaKey::restore` refused a key.
+ */
+public enum RsaKeyError
+{
+    /**
+     * The modulus has `$bits` bits, fewer than `RSA_MIN_BITS`.
+     */
+    case tooSmall(usize $bits);
+
+    /**
+     * The modulus has `$bits` bits, more than `RSA_MAX_BITS`.
+     */
+    case tooLarge(usize $bits);
+
+    /**
+     * The modulus is even, so it is not the product of two odd primes.
+     */
+    case evenModulus;
+
+    /**
+     * The exponent is even, below 3, or longer than
+     * `RSA_MAX_EXPONENT_BITS`.
+     */
+    case badExponent;
+}
+
+/**
+ * An RSA public key: the modulus and the public exponent.
+ */
+public struct RsaKey
+{
+    internal Big $n;
+    internal Big $e;
+
+    // the modulus in bytes, the size of every signature
+    private usize $size;
+
+    private constructor(mv Big $n, mv Big $e)
+    {
+        $this->size = ($n->bits() + 7) / 8;
+        $this->n = mv $n;
+        $this->e = mv $e;
+    }
+
+    /**
+     * The key with `$modulus` and `$exponent`, big-endian bytes as JWK, COSE
+     * and DER carry them (leading zero bytes are fine). The modulus has to be
+     * odd and 2048 to 8192 bits, the exponent odd, at least 3 and at most 32
+     * bits, which also keeps it below the modulus.
+     */
+    public static function restore(modulus: const string& $modulus, exponent: const string& $exponent) : result<RsaKey, RsaKeyError>
+    {
+        $n = Big(bytes: $modulus);
+        $e = Big(bytes: $exponent);
+
+        if ($n->bits() < RSA_MIN_BITS) {
+            return .error(.tooSmall($n->bits()));
+        }
+        if ($n->bits() > RSA_MAX_BITS) {
+            return .error(.tooLarge($n->bits()));
+        }
+        if (!$n->bit(0)) {
+            return .error(.evenModulus);
+        }
+        if (!$e->bit(0) || $e->bits() < 2 || $e->bits() > RSA_MAX_EXPONENT_BITS) {
+            return .error(.badExponent);
+        }
+
+        return .ok(RsaKey(mv $n, mv $e));
+    }
+
+    /**
+     * The modulus size in bits.
+     */
+    public const function bits() : usize
+    {
+        return $this->n->bits();
+    }
+
+    /**
+     * The modulus, big-endian, without leading zero bytes.
+     */
+    public const function modulus() : string
+    {
+        return $this->n->bytes($this->size);
+    }
+
+    /**
+     * The public exponent, big-endian, without leading zero bytes.
+     */
+    public const function exponent() : string
+    {
+        return $this->e->bytes(($this->e->bits() + 7) / 8);
+    }
+
+    /**
+     * `$signature` raised to the public exponent, as `size` bytes. Null when
+     * it is not exactly `size` bytes or not below the modulus.
+     */
+    internal const function open(const string& $signature) : string?
+    {
+        if ($signature->size() != $this->size) {
+            return null;
+        }
+
+        $s = Big(bytes: $signature);
+
+        if ($s->compare($this->n) >= 0) {
+            return null;
+        }
+
+        return $s->power($this->e, $this->n)->bytes($this->size);
+    }
+
+    /**
+     * The padded block a signature of `$digest` opens to.
+     */
+    internal const function expected(const string& $digest) : string
+    {
+        $info = guard unhex(SHA256_DIGEST_INFO);
+
+        return pkcs1($info, $digest, $this->size);
+    }
+}
+
+/**
+ * The `$size` byte block PKCS#1 v1.5 signs: `00 01 FF...FF || $info ||
+ * $digest`, where `$info` starts with the `00` that ends the padding.
+ */
+internal function pkcs1(const string& $info, const string& $digest, usize $size) : string
+{
+    string $block = "\0\x01";
+
+    $block->append(filled(255, $size - 2 - $info->size() - $digest->size()));
+    $block->append($info);
+    $block->append($digest);
+    return $block;
+}
+
+/**
+ * `$count` bytes of `$fill`.
+ */
+internal function filled(uint8 $fill, usize $count) : string
+{
+    $out = '';
+
+    $out->reserve($count);
+    for (usize $i = 0; $i < $count; $i = $i + 1) {
+        law::invariant($i <= $count && $out->size() == $i);
+        law::invariant($out == run($fill, $i));
+        $out->push($fill);
+    }
+
+    return $out;
+}
+
+/**
+ * Whether `$signature` is an RS256 signature of `$message` by `$key`. The
+ * opened block is compared whole against the one the message must give, so no
+ * padding is parsed and nothing about where it differs leaks.
+ */
+public function verifyRs256(const RsaKey& $key, const string& $message, const string& $signature) : bool
+{
+    $opened = guard $key->open($signature) else {
+        return false;
+    }
+
+    return equal($opened, $key->expected(sha256($message)));
+}
+
+namespace str;
+
+/**
+ * Why a key was refused, as a sentence.
+ */
+public function from(const crypto::RsaKeyError& $e) : string
+{
+    return match ($e) {
+        .tooSmall($bits) => "the RSA modulus has {$bits} bits, fewer than the 2048 a key needs",
+        .tooLarge($bits) => "the RSA modulus has {$bits} bits, more than the 8192 this library takes",
+        .evenModulus => 'the RSA modulus is even',
+        .badExponent => 'the RSA exponent is even, below 3 or longer than 32 bits',
+    };
+}

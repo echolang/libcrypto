@@ -1,0 +1,223 @@
+/**
+ * ECDSA over P-256 with SHA-256 (ES256), verify only. WebAuthn
+ * authenticators, JWTs and Apple's ID tokens sign with it. The curve
+ * arithmetic is micro-ecc, vendored under c/uecc and compiled with the module.
+ */
+
+namespace crypto;
+
+public const P256_COORDINATE_BYTES = 32;
+
+internal extern {
+    function libcrypto_p256_valid as c_p256_valid(ptr<const uint8> $point) : int32;
+    function libcrypto_p256_verify as c_p256_verify(ptr<const uint8> $point, ptr<const uint8> $digest, ptr<const uint8> $signature) : int32;
+}
+
+/**
+ * A P-256 public key, a point checked to be on the curve. Build one with
+ * `restore`, from its coordinates or from the uncompressed point.
+ */
+public struct P256Key
+{
+    // x || y, 64 bytes, on the curve
+    private string $point;
+
+    private constructor(mv string $point)
+    {
+        $this->point = mv $point;
+    }
+
+    /**
+     * The key at `$x`, `$y`, 32 big-endian bytes each, as COSE and JWK carry
+     * it. Null when either has the wrong size or the point is not on the curve.
+     */
+    public static function restore(x: const string& $x, y: const string& $y) : P256Key?
+    {
+        if ($x->size() != P256_COORDINATE_BYTES || $y->size() != P256_COORDINATE_BYTES) {
+            return null;
+        }
+
+        $point = "{$x}{$y}";
+
+        if (c_p256_valid($point->data()) != 1) {
+            return null;
+        }
+
+        return P256Key(mv $point);
+    }
+
+    /**
+     * The key from its 65 byte uncompressed point, `04 || x || y`, as X.509
+     * and most libraries write it. Null for anything else.
+     */
+    public static function restore(point: const string& $point) : P256Key?
+    {
+        if ($point->size() != 1 + 2 * P256_COORDINATE_BYTES || $point->byte(0) != 4) {
+            return null;
+        }
+
+        return P256Key::restore(x: $point->sub(1, P256_COORDINATE_BYTES), y: $point->sub(1 + P256_COORDINATE_BYTES, P256_COORDINATE_BYTES));
+    }
+
+    /**
+     * The 32 byte x coordinate. Empty for a key that did not come from
+     * `restore`.
+     */
+    public const function x() : string
+    {
+        if (!$this->restored()) {
+            return '';
+        }
+
+        return $this->point->sub(0, P256_COORDINATE_BYTES);
+    }
+
+    /**
+     * The 32 byte y coordinate. Empty for a key that did not come from
+     * `restore`.
+     */
+    public const function y() : string
+    {
+        if (!$this->restored()) {
+            return '';
+        }
+
+        return $this->point->sub(P256_COORDINATE_BYTES, P256_COORDINATE_BYTES);
+    }
+
+    /**
+     * Whether `$rs`, the 64 byte r || s, signs the SHA-256 of `$message`.
+     * False for a key that did not come from `restore`, which has no point to
+     * hand to C.
+     */
+    internal const function check(const string& $message, const string& $rs) : bool
+    {
+        if (!$this->restored()) {
+            return false;
+        }
+
+        $digest = sha256($message);
+
+        return c_p256_verify($this->point->data(), $digest->data(), $rs->data()) == 1;
+    }
+
+    /**
+     * Whether this key holds a point, which only `restore` gives it. A
+     * declared `P256Key $k;` holds none.
+     */
+    private const function restored() : bool
+    {
+        return $this->point->size() == 2 * P256_COORDINATE_BYTES;
+    }
+}
+
+/**
+ * Whether `$signature` is an ES256 signature of `$message` by `$key`, in the
+ * DER form WebAuthn and X.509 use: `SEQUENCE { INTEGER r, INTEGER s }`. Only
+ * strict DER is valid; a signature with a long-form length, a padded integer
+ * or bytes after it is not.
+ */
+public function verifyEs256(const P256Key& $key, const string& $message, const string& $signature) : bool
+{
+    $rs = guard derSignature($signature) else {
+        return false;
+    }
+
+    return $key->check($message, $rs);
+}
+
+/**
+ * Whether `$signature`, the 64 byte r || s that JWS uses, is an ES256
+ * signature of `$message` by `$key`.
+ */
+public function verifyEs256(const P256Key& $key, const string& $message, raw: const string& $signature) : bool
+{
+    if ($signature->size() != 2 * P256_COORDINATE_BYTES) {
+        return false;
+    }
+
+    return $key->check($message, $signature);
+}
+
+/**
+ * The r || s a strict DER ECDSA signature holds, each left padded to 32
+ * bytes. Null for anything that is not exactly one well formed SEQUENCE of two
+ * positive INTEGERs that fit.
+ */
+internal function derSignature(const string& $der) : string?
+{
+    // 2 + 2 * (2 + 33) is the longest, so every length is short form
+    if ($der->size() < 8 || $der->byte(0) != 48 || ($der->byte(1) as usize) != $der->size() - 2) {
+        return null;
+    }
+
+    string $rs = '';
+    usize $afterR = guard derInteger($der, 2, $rs) else {
+        return null;
+    }
+    usize $end = guard derInteger($der, $afterR, $rs) else {
+        return null;
+    }
+
+    if ($end != $der->size()) {
+        return null;
+    }
+
+    return $rs;
+}
+
+/**
+ * Reads the INTEGER at `$at`, appends it to `$out` as 32 bytes, and answers
+ * where the next element starts. Null when it is not minimal, not positive,
+ * or longer than 32 bytes.
+ */
+private function derInteger(const string& $der, usize $at, string& $out) : usize?
+{
+    if ($at + 2 > $der->size() || $der->byte($at) != 2) {
+        return null;
+    }
+
+    usize $len = $der->byte($at + 1) as usize;
+    usize $start = $at + 2;
+
+    if ($len == 0 || $start + $len > $der->size()) {
+        return null;
+    }
+
+    uint8 $first = $der->byte($start);
+
+    // negative
+    if ($first >= 128) {
+        return null;
+    }
+
+    // a leading zero only where the next byte would read as negative
+    if ($first == 0 && ($len == 1 || $der->byte($start + 1) < 128)) {
+        return null;
+    }
+
+    usize $end = $start + $len;
+
+    if ($first == 0) {
+        $start = $start + 1;
+    }
+    if ($end - $start > P256_COORDINATE_BYTES) {
+        return null;
+    }
+
+    $out->append(str::lpad($der->sub($start, $end - $start), P256_COORDINATE_BYTES, 0));
+    return $end;
+}
+
+// what `derInteger` did to `$out`, for a law to read
+private function derGrew(const string& $der, usize $at, string $out) : bool
+{
+    usize $before = $out->size();
+    usize? $next = derInteger($der, $at, $out);
+    return $next == null || $out->size() == $before + P256_COORDINATE_BYTES;
+}
+
+law derInteger::appends(string $der, usize $at, string $out) where $at <= $der->size() => derGrew($der, $at, $out);
+
+law derInteger::ends_inside(string $der, usize $at, string $out) where $at <= $der->size()
+    => (derInteger($der, $at, $out) ?? 0) <= $der->size();

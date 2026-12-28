@@ -74,3 +74,20 @@ test agree_rejects_wrong_size
     });
     assert(ExchangeKey::restore('short') == null);
 }
+
+test x25519_a_declared_key_holds_nothing
+{
+    ExchangeKey $key;
+
+    assert($key->secret() == '');
+    assert($key->publicKey() == '');
+    assert(ExchangeKey::restore($key->secret()) == null);
+}
+
+#[tests: expects death]
+test x25519_a_declared_key_does_not_agree
+{
+    ExchangeKey $key;
+
+    $key->agree(bob()->publicKey());
+}

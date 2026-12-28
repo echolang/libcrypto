@@ -1,0 +1,88 @@
+/**
+ * Laws for the PKCS#1 v1.5 block an RS256 signature has to open to. The
+ * opened block is compared whole against it, so a block of the wrong size
+ * would turn every good signature away.
+ */
+
+namespace crypto;
+
+// 2 + 8 bytes of FF at the least + 20 of DigestInfo + 32 of digest; RSA_MIN_BITS gives 256
+law pkcs1::size(string $info, string $digest, usize $size) where $info->size() == 20, $digest->size() == 32, $size >= 62, $size < LAW_BLOCK_LIMIT
+    => pkcs1($info, $digest, $size)->size() == $size;
+
+law filled::size(uint8 $fill, usize $count) => filled($fill, $count)->size() == $count;
+
+law pkcs1::starts(string $info, string $digest, usize $size) where $info->size() == 20, $digest->size() == 32, $size >= 62, $size < LAW_BLOCK_LIMIT
+    => pkcs1($info, $digest, $size)->byte(0) == 0 && pkcs1($info, $digest, $size)->byte(1) == 1;
+
+law pkcs1::ends_with_digest(string $info, string $digest, usize $size) where $info->size() == 20, $digest->size() == 32, $size >= 62, $size < LAW_BLOCK_LIMIT
+    => pkcs1($info, $digest, $size)->sub($size - 32, 32) == $digest;
+
+// every byte between the first two and the DigestInfo is FF: a shorter run, or any other byte in it, is not this block
+law pkcs1::padding(string $info, string $digest, usize $size, usize $k)
+    where $info->size() == 20, $digest->size() == 32, $size >= 62, $size < LAW_BLOCK_LIMIT, $k >= 2, $k < $size - 52
+    => pkcs1($info, $digest, $size)->byte($k) == 255
+{
+    run::in_filled(255, $size - 54, $k - 2);
+}
+
+// and the DigestInfo, whose own first byte is the 00 that ends the padding, follows it whole
+law pkcs1::names_the_hash(string $info, string $digest, usize $size) where $info->size() == 20, $digest->size() == 32, $size >= 62, $size < LAW_BLOCK_LIMIT
+    => pkcs1($info, $digest, $size)->sub($size - 52, 20) == $info;
+
+law run::in_filled(uint8 $fill, usize $count, usize $k) where $k < $count => filled($fill, $count)->byte($k) == $fill
+{
+    run::is_filled($fill, $count);
+    run::size($fill, $count);
+    run::each($fill, $count, $k);
+}
+
+law run::is_filled(uint8 $fill, usize $count) => filled($fill, $count) == run($fill, $count);
+
+law run::size(uint8 $fill, usize $count) => run($fill, $count)->size() == $count
+{
+    law::decreases($count);
+
+    if ($count > 0) {
+        run::size($fill, $count - 1);
+    }
+}
+
+// a run is its shorter self with one byte put behind it
+law run::last(uint8 $fill, usize $count) where $count > 0 => run($fill, $count)->byte($count - 1) == $fill
+{
+    run::size($fill, $count);
+    run::size($fill, $count - 1);
+}
+
+law run::before(uint8 $fill, usize $count, usize $k) where $count > 0, $k < $count - 1
+    => run($fill, $count)->byte($k) == run($fill, $count - 1)->byte($k)
+{
+    run::size($fill, $count);
+    run::size($fill, $count - 1);
+}
+
+law run::each(uint8 $fill, usize $count, usize $k) where $k < $count => run($fill, $count)->byte($k) == $fill
+{
+    law::decreases($count);
+
+    if ($k < $count - 1) {
+        run::each($fill, $count - 1, $k);
+        run::before($fill, $count, $k);
+    }
+    else {
+        run::last($fill, $count);
+    }
+}
+
+// `$count` bytes of `$fill`, one after the other
+internal law function run(uint8 $fill, usize $count) : string
+{
+    if ($count == 0) {
+        return '';
+    }
+
+    $out = run($fill, $count - 1);
+    $out->push($fill);
+    return $out;
+}

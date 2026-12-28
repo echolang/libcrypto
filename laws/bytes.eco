@@ -1,0 +1,65 @@
+/**
+ * Laws for the rotates every hash in here is built from. A rotate by any
+ * count below 32 loses no bit, and left and right undo each other.
+ */
+
+namespace crypto;
+
+law rotl::undone(uint32 $x, uint32 $n) where $n < 32 => rotr(rotl($x, $n), $n) == $x;
+
+law rotr::undone(uint32 $x, uint32 $n) where $n < 32 => rotl(rotr($x, $n), $n) == $x;
+
+law rotr::mirror(uint32 $x, uint32 $n) where $n < 32 => rotr($x, $n) == rotl($x, (32 - $n) & 31);
+
+law rotr::by_zero(uint32 $x) => rotr($x, 0) == $x;
+
+// the hashes read and write 4 and 8 byte words; every width from 1 to 8 reads back its low bytes
+law pushBE::read_back(uint64 $v) => readBE(bigEndian($v, 8), 0, 8) == $v;
+
+law pushBE::read_back_1(uint64 $v) => readBE(bigEndian($v, 1), 0, 1) == ($v & 0xFF);
+
+law pushBE::read_back_2(uint64 $v) => readBE(bigEndian($v, 2), 0, 2) == ($v & 0xFFFF);
+
+law pushBE::read_back_3(uint64 $v) => readBE(bigEndian($v, 3), 0, 3) == ($v & 0xFFFFFF);
+
+law pushBE::read_back_5(uint64 $v) => readBE(bigEndian($v, 5), 0, 5) == ($v & 0xFFFFFFFFFF);
+
+law pushBE::read_back_6(uint64 $v) => readBE(bigEndian($v, 6), 0, 6) == ($v & 0xFFFFFFFFFFFF);
+
+law pushBE::read_back_7(uint64 $v) => readBE(bigEndian($v, 7), 0, 7) == ($v & 0xFFFFFFFFFFFFFF);
+
+law pushLE::read_back_1(uint64 $v) => readLE(littleEndian($v, 1), 0, 1) == ($v & 0xFF);
+
+law pushLE::read_back_2(uint64 $v) => readLE(littleEndian($v, 2), 0, 2) == ($v & 0xFFFF);
+
+law pushLE::read_back_3(uint64 $v) => readLE(littleEndian($v, 3), 0, 3) == ($v & 0xFFFFFF);
+
+law pushLE::read_back_5(uint64 $v) => readLE(littleEndian($v, 5), 0, 5) == ($v & 0xFFFFFFFFFF);
+
+law pushLE::read_back_6(uint64 $v) => readLE(littleEndian($v, 6), 0, 6) == ($v & 0xFFFFFFFFFFFF);
+
+law pushLE::read_back_7(uint64 $v) => readLE(littleEndian($v, 7), 0, 7) == ($v & 0xFFFFFFFFFFFFFF);
+
+/**
+ * The low `$bytes` bytes of `$v` on their own, most significant first. Only
+ * the laws above call it.
+ */
+internal function bigEndian(uint64 $v, usize $bytes) : string
+{
+    $out = '';
+
+    pushBE($out, $v, $bytes);
+    return $out;
+}
+
+/**
+ * The low `$bytes` bytes of `$v` on their own, least significant first.
+ * Only the laws above call it.
+ */
+internal function littleEndian(uint64 $v, usize $bytes) : string
+{
+    $out = '';
+
+    pushLE($out, $v, $bytes);
+    return $out;
+}

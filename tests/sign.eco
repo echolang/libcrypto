@@ -78,3 +78,21 @@ test ed25519_rejects_flipped_signature_bits
         $i = $i + 1;
     }
 }
+
+test ed25519_a_declared_key_holds_nothing
+{
+    SigningKey $key;
+
+    assert($key->seed() == '');
+    assert($key->publicKey() == '');
+    // so storing it and reading it back does not bring a key into being
+    assert(SigningKey::restore($key->seed()) == null);
+}
+
+#[tests: expects death]
+test ed25519_a_declared_key_does_not_sign
+{
+    SigningKey $key;
+
+    $key->sign('m');
+}

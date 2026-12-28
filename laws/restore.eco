@@ -1,0 +1,54 @@
+namespace crypto;
+
+// what `restore` takes: a modulus of 2048 to 8192 bits, odd, and an odd exponent of 2 to 32 bits
+law RsaKey::restore::modulus_size(string $modulus, string $exponent)
+    => match (RsaKey::restore(modulus: $modulus, exponent: $exponent)) {
+        .ok($key) => $key->n->bits() >= RSA_MIN_BITS && $key->n->bits() <= RSA_MAX_BITS,
+        .error($why) => true,
+    }
+{
+    Big $n = Big(bytes: $modulus);
+    Big $e = Big(bytes: $exponent);
+    Big::bits::defined($n);
+    Big::bits::defined($e);
+}
+
+law RsaKey::restore::odd(string $modulus, string $exponent)
+    => match (RsaKey::restore(modulus: $modulus, exponent: $exponent)) {
+        .ok($key) => $key->n->bit(0) && $key->e->bit(0),
+        .error($why) => true,
+    };
+
+law RsaKey::restore::exponent_size(string $modulus, string $exponent)
+    => match (RsaKey::restore(modulus: $modulus, exponent: $exponent)) {
+        .ok($key) => $key->e->bits() >= 2 && $key->e->bits() <= RSA_MAX_EXPONENT_BITS,
+        .error($why) => true,
+    };
+
+// below the modulus: an exponent of at most 32 bits has at most one limb, a modulus of 2048 bits at least
+// 64, and `compare` answers on the limb count. a count read from bits is exact only below 2^59 limbs,
+// so the strings are bounded
+law RsaKey::restore::exponent_below(string $modulus, string $exponent) where $modulus->size() < LAW_NUMBER_LIMIT, $exponent->size() < LAW_NUMBER_LIMIT
+    => match (RsaKey::restore(modulus: $modulus, exponent: $exponent)) {
+        .ok($key) => $key->e->compare($key->n) < 0,
+        .error($why) => true,
+    }
+{
+    Big $n = Big(bytes: $modulus);
+    Big $e = Big(bytes: $exponent);
+    big_bytes_count($modulus);
+    big_bytes_count($exponent);
+    Big::bits::counted($n);
+    Big::bits::counted($e);
+    if ($n->bits() >= RSA_MIN_BITS && $e->bits() <= RSA_MAX_EXPONENT_BITS && !$n->limbs->empty()) {
+        if ($e->limbs->empty()) {
+            Big::compare::fewer_limbs($e, $n);
+        }
+        else {
+            Big::compare::fewer_limbs($e, $n);
+        }
+    }
+}
+
+// a big-endian string of `n` bytes is at most `(n + 3) / 4` limbs
+law big_bytes_count(string $x) => Big(bytes: $x)->limbs->count() <= ($x->size() + 3) / 4;
