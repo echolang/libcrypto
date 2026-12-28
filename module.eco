@@ -14,7 +14,7 @@
  */
 
 #[module: "libcrypto"]
-#[version: "0.4.0"] // x-release-please-version
+#[version: "0.4.1"] // x-release-please-version
 #[epm::echoc: ">=0.19.0"]
 #[epm::license: "MIT"]
 #[epm::description: "authenticated encryption, signatures, key exchange, blake2b, argon2id, sha512, sha256, sha1, md5, hmac and es256/rs256 verification for echolang"]
