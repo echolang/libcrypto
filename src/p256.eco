@@ -16,8 +16,13 @@ internal extern {
 /**
  * A P-256 public key, a point checked to be on the curve. Build one with
  * `restore`, from its coordinates or from the uncompressed point.
+ *
+ * A class, because a class always holds an object: `P256Key $k;` without
+ * a value does not compile, so there is no key without a point. Atomic, so
+ * threads can share one.
  */
-public struct P256Key
+#[atomic]
+public class P256Key
 {
     // x || y, 64 bytes, on the curve
     private string $point;
@@ -60,54 +65,29 @@ public struct P256Key
     }
 
     /**
-     * The 32 byte x coordinate. Empty for a key that did not come from
-     * `restore`.
+     * The 32 byte x coordinate.
      */
     public const function x() : string
     {
-        if (!$this->restored()) {
-            return '';
-        }
-
         return $this->point->sub(0, P256_COORDINATE_BYTES);
     }
 
     /**
-     * The 32 byte y coordinate. Empty for a key that did not come from
-     * `restore`.
+     * The 32 byte y coordinate.
      */
     public const function y() : string
     {
-        if (!$this->restored()) {
-            return '';
-        }
-
         return $this->point->sub(P256_COORDINATE_BYTES, P256_COORDINATE_BYTES);
     }
 
     /**
      * Whether `$rs`, the 64 byte r || s, signs the SHA-256 of `$message`.
-     * False for a key that did not come from `restore`, which has no point to
-     * hand to C.
      */
     internal const function check(const string& $message, const string& $rs) : bool
     {
-        if (!$this->restored()) {
-            return false;
-        }
-
         $digest = sha256($message);
 
         return c_p256_verify($this->point->data(), $digest->data(), $rs->data()) == 1;
-    }
-
-    /**
-     * Whether this key holds a point, which only `restore` gives it. A
-     * declared `P256Key $k;` holds none.
-     */
-    private const function restored() : bool
-    {
-        return $this->point->size() == 2 * P256_COORDINATE_BYTES;
     }
 }
 

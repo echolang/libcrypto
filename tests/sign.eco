@@ -79,20 +79,43 @@ test ed25519_rejects_flipped_signature_bits
     }
 }
 
-test ed25519_a_declared_key_holds_nothing
+/**
+ * `$point` with the sign bit of x set.
+ */
+private function negated(const string& $point) : string
 {
-    SigningKey $key;
+    string $out = $point->sub(0, 31)->clone();
 
-    assert($key->seed() == '');
-    assert($key->publicKey() == '');
-    // so storing it and reading it back does not bring a key into being
-    assert(SigningKey::restore($key->seed()) == null);
+    $out->push($point->byte(31) | 128);
+    return $out;
 }
 
-#[tests: expects death]
-test ed25519_a_declared_key_does_not_sign
+test ed25519_rejects_low_order_and_non_canonical_keys
 {
-    SigningKey $key;
+    // R is the identity and S is 0, which holds for any message under a key of order 1
+    $forged = raw('01'->concat(str::repeat('0', 126)));
+    $keys = [
+        // orders 4, 1, 8, 8 and 2
+        '0000000000000000000000000000000000000000000000000000000000000000',
+        '0100000000000000000000000000000000000000000000000000000000000000',
+        '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05',
+        'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a',
+        'ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        // p and p + 1, which are 0 and 1 spelled another way, and the largest there is
+        'edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        'eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+        'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f',
+    ];
 
-    $key->sign('m');
+    foreach ($keys as const &$hex) {
+        $key = raw($hex);
+        int32 $i = 0;
+
+        // a key of order 8 fits one message in eight, so one message would prove little
+        while ($i < 64) {
+            assert(!verify($key, "message {$i}", $forged));
+            assert(!verify(negated($key), "message {$i}", $forged));
+            $i++;
+        }
+    }
 }

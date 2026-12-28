@@ -19,7 +19,8 @@ permissions:
 
 jobs:
   release:
-    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success'
+    # `branches` above matches the head branch by name, so a fork's own master passes it too
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
     uses: echolang/setup-echo/.github/workflows/release.yml@v1
     with:
       changelog: false

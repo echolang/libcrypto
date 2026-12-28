@@ -108,7 +108,9 @@ if (!verify($key->publicKey(), 'hello', $sig)) {
 }
 ```
 
-`sign` is deterministic: the same key and message always give the same signature. It does not fail on a key from `generate` or `restore`. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
+`sign` is deterministic: the same key and message always give the same signature. `verify` is a `bool`. A public key or signature of the wrong size is simply not valid. I prefer that over a `result`, because "31 bytes" is not a special failure. It is just not a signature.
+
+The same goes for a public key no honest signer has. Under a low-order point one fixed signature fits every message, so anyone who gets to register their own key could "sign" anything. `verify` says no to those, and to a key that is not in its canonical encoding. libsodium does too.
 
 The whole secret is the 32 byte seed. Store `$key->seed()`. `restore` rebuilds the key from those 32 bytes, and hands back `null` when the seed is the wrong size:
 
@@ -117,6 +119,8 @@ SigningKey $key = guard SigningKey::restore($seed) else {
     die('seed is not 32 bytes');
 }
 ```
+
+A bare `SigningKey $key;` does not compile, so there is no key without a secret to handle. `ExchangeKey` and `P256Key` work the same way.
 
 If you have a libsodium 64 byte secret key, the first 32 bytes are this seed.
 
@@ -142,7 +146,7 @@ if (!verifyEs256($key, $signedBytes, $derSignature)) {
 }
 ```
 
-`restore` checks the point is on the curve, so a key it hands you is a real one. A bare `P256Key $key;` holds no point at all and verifies nothing. `P256Key::restore(point:)` takes the 65 byte `04 || x || y` form instead. The signature is DER, `SEQUENCE { r, s }`, the way WebAuthn and X.509 carry it, and only strict DER counts. A JWS carries the raw 64 byte `r || s`, so that has its own overload: `verifyEs256($key, $msg, raw: $sig)`.
+`restore` checks the point is on the curve, so a key it hands you is a real one. `P256Key::restore(point:)` takes the 65 byte `04 || x || y` form instead. The signature is DER, `SEQUENCE { r, s }`, the way WebAuthn and X.509 carry it, and only strict DER counts. A JWS carries the raw 64 byte `r || s`, so that has its own overload: `verifyEs256($key, $msg, raw: $sig)`.
 
 Strict DER is about the encoding, not about which of the two valid signatures you got. ECDSA's `(r, s)` and `(r, n - s)` both check out, and both verify here. WebAuthn does not ask for low-S, so neither does this. If your protocol treats signatures as unique, normalize `s` yourself.
 
@@ -212,7 +216,11 @@ string $encoded = guard hashPassword($password) else {
     die('could not hash');
 }
 
-if (!verifyPassword($password, $encoded)) {
+bool $ok = guard verifyPassword($password, $encoded) else {
+    die('could not check');
+}
+
+if (!$ok) {
     die('no');
 }
 
@@ -236,9 +244,11 @@ string $encoded = guard hashPassword($password, PasswordCost(131072, 3)) else {
 
 Lanes are recorded in the hash but computed on one thread here. Bumping `p` does not make this faster. It just makes a hash this process will still compute, slowly, on one core.
 
-`verifyPassword` is a `bool`. Anything that is not a well-formed Argon2id string, or that asks for a cost outside the limits, is simply a no. `argon2i` and `argon2d` are not Argon2id. `needsRehash` is true for those too, and for a string that does not parse.
+`verifyPassword` answers yes or no, or `.outOfMemory` when there was no memory for the work area. Then the password was never checked, so do not tell the user it was wrong, and do not count it towards a lockout.
 
-Cost limits, the ones `PasswordError::badCost` names: memory 8 KiB to 4 GiB, passes 1 to 64, lanes 1 to 16, and memory at least 8 KiB per lane. Hashing can also fail because the OS would not hand out a salt, or because there was not enough memory for the work area.
+Anything that is not a well-formed Argon2id string, or that asks for a cost outside the limits, is simply a no. `argon2i` and `argon2d` are not Argon2id. `needsRehash` is true for those too, and for a string that does not parse.
+
+Cost limits, the ones `PasswordError::badCost` names: memory 8 KiB to 4 GiB, passes 1 to 64, lanes 1 to 16, and memory at least 8 KiB per lane. Hashing can also fail because the OS would not hand out a salt, or because there was not enough memory for the work area. And Argon2 takes at most 4294967295 bytes of password: a longer one is `.passwordSize` when you hash it, and a no when you verify it.
 
 ## Hashing
 
@@ -248,13 +258,16 @@ BLAKE2b is the hash to reach for unless something outside your program picks SHA
 use crypto::{blake2b, sha256, hex};
 
 echo hex(blake2b('abc'));
-echo hex(blake2b('abc', 64));
 echo hex(sha256('abc'));
+
+string $long = guard blake2b('abc', 64) else {
+    die('not a BLAKE2b size');
+}
 ```
 
-`blake2b` is 32 bytes unless you say otherwise, 1 to 64. `sha256` is 32. `sha512` is 64, one-shot, from the Monocypher half that Ed25519 needs anyway.
+`blake2b` is 32 bytes unless you say otherwise. `sha256` is 32. `sha512` is 64, one-shot, from the Monocypher half that Ed25519 needs anyway.
 
-A size or a BLAKE2b key outside 1 to 64 is a bug in the caller and stops the program. That is a `die`, not a `result`. You wrote the 0. The key did not come off the network looking like that by accident in any program I want to be in.
+BLAKE2b makes 1 to 64 bytes and takes a key of 1 to 64. So the moment you pick a size or bring a key, you get a `result`: `Blake2bError::digestSize` or `.keySize`, with the size you gave it. Plain `blake2b($data)` has nothing to get wrong and hands back the string. An empty key is an error too, not the plain hash. A MAC anyone can compute is not a MAC.
 
 ### Incremental
 
@@ -268,11 +281,15 @@ $h->update('hello, ');
 $h->update('world');
 string $digest = $h->finish();
 
-Blake2b $mac = Blake2b(key: $key);
+Blake2b $mac = guard Blake2b::make(key: $key) else {
+    die('a BLAKE2b key is 1 to 64 bytes');
+}
 $mac->update($header);
 $mac->update($body);
 string $tag = $mac->finish();
 ```
+
+`Blake2b()` is the plain 32 byte hasher. `Blake2b::make(size: 64)` and `Blake2b::make(key: $key)` are the ones that can say no.
 
 `Blake2b`, `Sha256`, `Sha1`, `Md5`. SHA-512 has no incremental form yet.
 
@@ -283,7 +300,11 @@ Keyed BLAKE2b is a MAC. HMAC is here for the other side that already picked a SH
 ```echo
 use crypto::{blake2b, hmacSha256, hmacSha1, hmacSha512, equal};
 
-if (!equal($got, blake2b(key: $key, $data))) {
+string $expected = guard blake2b(key: $key, $data) else {
+    die('a BLAKE2b key is 1 to 64 bytes');
+}
+
+if (!equal($got, $expected)) {
     die('bad mac');
 }
 
@@ -352,13 +373,13 @@ Unequal lengths are unequal, and the length itself is not treated as a secret. `
 
 Three shapes, on purpose.
 
-A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `SigningKey::generate`, `ExchangeKey::generate`, `RsaKey::restore`. `guard` is the short way through.
+A call that can fail at runtime returns `result<T, E>`: `random`, `secretKey`, `seal`, `open`, `agree`, `hashPassword`, `verifyPassword`, `SigningKey::generate`, `ExchangeKey::generate`, `RsaKey::restore`, `Blake2b::make`, and `blake2b` with a size or a key. `guard` is the short way through.
 
-A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyEs256`, `verifyRs256`, `verifyPassword`, `equal`. Wrong size, malformed PHC, a flipped bit: no.
+A yes-or-no about bytes already in hand is a `bool`: `verify`, `verifyEs256`, `verifyRs256`, `equal`. Wrong size, a flipped bit: no.
 
 Absence of a well-formed value is `null`: `SigningKey::restore`, `ExchangeKey::restore`, `P256Key::restore`, `unhex`. `guard` unwraps those too.
 
-A BLAKE2b size or key outside 1 to 64 is a `die`. So is running out of memory for a BLAKE2b context, and so is calling `sign` or `agree` on a bare `SigningKey $key;` or `ExchangeKey $key;` that never came from `generate` or `restore`. Those are bugs in the caller, or the machine is done.
+Nothing you pass in makes this library `die`. The one `die` left is running out of memory for the few hundred bytes of a BLAKE2b context. At that point the machine is done.
 
 Only `RsaKeyError` has a `str::from` so far, so `"{$why}"` reads as a sentence there. For the other error enums, match the case you care about.
 

@@ -26,8 +26,13 @@ public enum AgreeError
 /**
  * An X25519 key for agreeing on secrets. The 32 byte secret is the whole
  * key, so that is what you store; `restore` rebuilds it.
+ *
+ * A class, because a class always holds an object: `ExchangeKey $k;` without
+ * a value does not compile, so there is no key without a secret. Atomic, so
+ * threads can share one.
  */
-public struct ExchangeKey
+#[atomic]
+public class ExchangeKey
 {
     private string $secret;
     private string $pk;
@@ -69,8 +74,7 @@ public struct ExchangeKey
     }
 
     /**
-     * The 32 byte secret. Keep it secret; it is the whole key. Empty for a key
-     * that came from neither `generate` nor `restore`.
+     * The 32 byte secret. Keep it secret; it is the whole key.
      */
     public const function secret() : string
     {
@@ -78,8 +82,7 @@ public struct ExchangeKey
     }
 
     /**
-     * The 32 byte public key, the half you send to the other side. Empty for a
-     * key that came from neither `generate` nor `restore`.
+     * The 32 byte public key, the half you send to the other side.
      */
     public const function publicKey() : string
     {
@@ -90,15 +93,10 @@ public struct ExchangeKey
      * The 32 byte key both sides arrive at, given the other side's public
      * key. It is BLAKE2b of the raw X25519 output and both public keys in a
      * fixed order, so it is uniform, bound to this pair, and the same no
-     * matter which side computes it. Dies for a key that came from neither
-     * `generate` nor `restore`, which has no secret to agree with.
+     * matter which side computes it.
      */
     public const function agree(const string& $theirPublic) : result<string, AgreeError>
     {
-        if (!$this->restored()) {
-            die('crypto: this ExchangeKey holds no key, use generate or restore');
-        }
-
         if ($theirPublic->size() != X25519_BYTES) {
             return .error(.publicKeySize($theirPublic->size()));
         }
@@ -118,15 +116,6 @@ public struct ExchangeKey
         $raw->append(transcript($this->pk, $theirPublic));
 
         return .ok(blake2b($raw));
-    }
-
-    /**
-     * Whether this key holds a secret, which only `generate` and `restore`
-     * give it. A declared `ExchangeKey $k;` holds none.
-     */
-    private const function restored() : bool
-    {
-        return $this->secret->size() == X25519_BYTES;
     }
 }
 

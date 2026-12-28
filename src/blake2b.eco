@@ -6,6 +6,21 @@
 
 namespace crypto;
 
+private const usize BLAKE2B_BYTES = 32;
+
+public enum Blake2bError
+{
+    /**
+     * A digest of `$got` bytes was asked for, and BLAKE2b makes 1 to 64.
+     */
+    case digestSize(usize $got);
+
+    /**
+     * The key was `$got` bytes, and a BLAKE2b key is 1 to 64.
+     */
+    case keySize(usize $got);
+}
+
 /**
  * An incremental BLAKE2b. Feed it with `update` as often as you like, then
  * `finish` hands back the digest and resets the hasher, the same shape as
@@ -18,29 +33,54 @@ public class Blake2b
     private string $key;
 
     /**
-     * A plain hasher producing `$size` bytes, 1 to 64. Out of range is a bug
-     * in the caller and stops the program.
+     * A plain hasher producing 32 bytes.
      */
-    public constructor(usize $size = 32)
+    public constructor()
     {
-        $this->size = checkedSize($size);
+        $this->size = BLAKE2B_BYTES;
         $this->key = '';
+    }
+
+    // the sizes are checked by `make`, C trusts them
+    private constructor(const string& $key, usize $size)
+    {
+        $this->size = $size;
+        $this->key = $key;
+    }
+
+    /**
+     * A plain hasher producing `$size` bytes, 1 to 64.
+     */
+    public static function make(size: usize $size) : result<Blake2b, Blake2bError>
+    {
+        if (!inRange($size)) {
+            return .error(.digestSize($size));
+        }
+
+        return .ok(Blake2b('', $size));
     }
 
     /**
      * A keyed hasher, which is a MAC. The key is 1 to 64 bytes; 32 is the
-     * usual choice.
+     * usual choice. So is the digest, 32 bytes unless you say otherwise.
      */
-    public constructor(key: const string& $key, usize $size = 32)
+    public static function make(key: const string& $key, usize $size = 32) : result<Blake2b, Blake2bError>
     {
-        $this->size = checkedSize($size);
-        $this->key = checkedKey($key);
+        if (!inRange($key->size())) {
+            return .error(.keySize($key->size()));
+        }
+        if (!inRange($size)) {
+            return .error(.digestSize($size));
+        }
+
+        return .ok(Blake2b($key, $size));
     }
 
     init
     {
         $this->ctx = c_blake2b_new($this->size, $this->key->data(), $this->key->size());
 
+        // a few hundred bytes, so there is nothing left to carry on with
         if ($this->ctx == null) {
             die('crypto: out of memory for a BLAKE2b context');
         }
@@ -77,22 +117,42 @@ public class Blake2b
 }
 
 /**
- * The BLAKE2b digest of `$data`, `$size` bytes long (1 to 64, 32 unless
- * you say otherwise).
+ * The 32 byte BLAKE2b digest of `$data`.
  */
-public function blake2b(const string& $data, usize $size = 32) : string
+public function blake2b(const string& $data) : string
 {
-    return blake2bKeyed('', $data, checkedSize($size));
+    return blake2bKeyed('', $data, BLAKE2B_BYTES);
 }
 
 /**
- * The keyed BLAKE2b of `$data`, which is a MAC. The key is 1 to 64 bytes.
+ * The BLAKE2b digest of `$data`, `$size` bytes long, 1 to 64.
  */
-public function blake2b(key: const string& $key, const string& $data, usize $size = 32) : string
+public function blake2b(const string& $data, usize $size) : result<string, Blake2bError>
 {
-    return blake2bKeyed(checkedKey($key), $data, checkedSize($size));
+    if (!inRange($size)) {
+        return .error(.digestSize($size));
+    }
+
+    return .ok(blake2bKeyed('', $data, $size));
 }
 
+/**
+ * The keyed BLAKE2b of `$data`, which is a MAC. The key is 1 to 64 bytes, and
+ * so is the digest, 32 unless you say otherwise.
+ */
+public function blake2b(key: const string& $key, const string& $data, usize $size = 32) : result<string, Blake2bError>
+{
+    if (!inRange($key->size())) {
+        return .error(.keySize($key->size()));
+    }
+    if (!inRange($size)) {
+        return .error(.digestSize($size));
+    }
+
+    return .ok(blake2bKeyed($key, $data, $size));
+}
+
+// callers have checked both sizes, C trusts them
 private function blake2bKeyed(const string& $key, const string& $data, usize $size) : string
 {
     $out = '';
@@ -103,27 +163,13 @@ private function blake2bKeyed(const string& $key, const string& $data, usize $si
     return $out;
 }
 
-private function checkedSize(usize $size) : usize
+/**
+ * Whether BLAKE2b takes `$size` bytes, of digest or of key.
+ */
+private function inRange(usize $size) : bool
 {
-    if ($size == 0 || $size > 64) {
-        die('crypto: a BLAKE2b digest is 1 to 64 bytes');
-    }
-
-    return $size;
+    return $size >= 1 && $size <= 64;
 }
 
-private function checkedKey(const string& $key) : string
-{
-    if ($key->empty() || $key->size() > 64) {
-        die('crypto: a BLAKE2b key is 1 to 64 bytes');
-    }
-
-    return $key;
-}
-
-// the longest digest and key BLAKE2b takes
-private const usize LAW_BLAKE2B_LONGEST = 64;
-
-// a size and a key in range go through as they are
-law checkedSize::passes(usize $s) where $s >= 1, $s <= LAW_BLAKE2B_LONGEST => checkedSize($s) == $s;
-law checkedKey::passes(string $k) where !$k->empty(), $k->size() <= LAW_BLAKE2B_LONGEST => checkedKey($k) == $k;
+law inRange::refuses_none() => !inRange(0);
+law inRange::ends_at_64(usize $n) where $n > 64 => !inRange($n);

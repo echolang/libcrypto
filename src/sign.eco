@@ -16,8 +16,13 @@ private const SECRET_KEY_BYTES = SEED_BYTES + PUBLIC_KEY_BYTES;
 /**
  * An Ed25519 key that can sign. The whole secret is the 32 byte seed, so
  * that is what you store; `restore` rebuilds the key from it.
+ *
+ * A class, because a class always holds an object: `SigningKey $k;` without
+ * a value does not compile, so there is no key without a secret. Atomic, so
+ * threads can share one.
  */
-public struct SigningKey
+#[atomic]
+public class SigningKey
 {
     private string $secret;
 
@@ -58,42 +63,27 @@ public struct SigningKey
     }
 
     /**
-     * The 32 byte seed. Keep it secret; it is the whole key. Empty for a key
-     * that came from neither `generate` nor `restore`.
+     * The 32 byte seed. Keep it secret; it is the whole key.
      */
     public const function seed() : string
     {
-        if (!$this->restored()) {
-            return '';
-        }
-
         return $this->secret->sub(0, SEED_BYTES);
     }
 
     /**
-     * The 32 byte public key, the half you hand out. Empty for a key that
-     * came from neither `generate` nor `restore`.
+     * The 32 byte public key, the half you hand out.
      */
     public const function publicKey() : string
     {
-        if (!$this->restored()) {
-            return '';
-        }
-
         return $this->secret->sub(SEED_BYTES, PUBLIC_KEY_BYTES);
     }
 
     /**
      * The 64 byte signature of `$message`. Deterministic: the same key and
-     * message always give the same signature. Dies for a key that came from
-     * neither `generate` nor `restore`, which has nothing to sign with.
+     * message always give the same signature.
      */
     public const function sign(const string& $message) : string
     {
-        if (!$this->restored()) {
-            die('crypto: this SigningKey holds no key, use generate or restore');
-        }
-
         $out = '';
         $p = room($out, SIGNATURE_BYTES);
 
@@ -101,20 +91,14 @@ public struct SigningKey
         $out->commit(SIGNATURE_BYTES);
         return $out;
     }
-
-    /**
-     * Whether this key holds a secret, which only `generate` and `restore`
-     * give it. A declared `SigningKey $k;` holds none.
-     */
-    private const function restored() : bool
-    {
-        return $this->secret->size() == SECRET_KEY_BYTES;
-    }
 }
 
 /**
  * Whether `$signature` is a valid signature of `$message` by the owner of
- * `$publicKey`. Anything of the wrong size is simply not valid.
+ * `$publicKey`. Anything of the wrong size is simply not valid, and neither
+ * is anything under a public key no honest signer has: a low order point,
+ * which one signature fits for every message, or a point not in its one
+ * canonical encoding. libsodium refuses both too.
  */
 public function verify(const string& $publicKey, const string& $message, const string& $signature) : bool
 {
@@ -122,5 +106,37 @@ public function verify(const string& $publicKey, const string& $message, const s
         return false;
     }
 
+    // monocypher leaves this one to its caller
+    if (unsafeKey($publicKey)) {
+        return false;
+    }
+
     return c_ed25519_check($signature->data(), $publicKey->data(), $message->data(), $message->size()) == 0;
+}
+
+/**
+ * Whether the 32 bytes of `$publicKey` are a low order point or not the
+ * canonical encoding of a point. A public key is y, little-endian and below
+ * p = 2^255 - 19, with the sign of x in the top bit. The low order points
+ * have five values of y between them, whichever the sign.
+ */
+private function unsafeKey(const string& $publicKey) : bool
+{
+    // y alone, without the sign of x
+    string $y = $publicKey->sub(0, PUBLIC_KEY_BYTES - 1)->clone();
+
+    $y->push($publicKey->byte(PUBLIC_KEY_BYTES - 1) & 127);
+
+    $text = hex($y);
+
+    // p - 1, which has order 2, and everything from p up, which is not canonical
+    if ($y->byte(0) >= 236 && $text->sub(2, 62) == 'ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f') {
+        return true;
+    }
+
+    // order 4, order 1, and the two of order 8
+    return $text == '0000000000000000000000000000000000000000000000000000000000000000'
+        || $text == '0100000000000000000000000000000000000000000000000000000000000000'
+        || $text == '26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05'
+        || $text == 'c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a';
 }

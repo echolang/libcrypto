@@ -146,3 +146,12 @@ test rs256_refuses_a_signature_not_below_the_modulus
     assert($lifted->size() == 256);
     assert(!verifyRs256($key, $message, $lifted));
 }
+
+test rs256_a_declared_key_verifies_nothing
+{
+    RsaKey $key;
+
+    // an empty signature is the only one of the right size for it
+    assert(!verifyRs256($key, 'sample', ''));
+    assert(!verifyRs256($key, 'sample', 'x'));
+}

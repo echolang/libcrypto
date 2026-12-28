@@ -1,10 +1,12 @@
-use crypto::{blake2b, Blake2b, hex};
+use crypto::{blake2b, Blake2b, Blake2bError, hex};
 
 // RFC 7693 appendix A, plus vectors from libsodium's crypto_generichash
 
 test blake2b_rfc7693_abc
 {
-    assert(hex(blake2b('abc', 64)) == 'ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923');
+    string $digest = guard blake2b('abc', 64);
+
+    assert(hex($digest) == 'ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923');
 }
 
 test blake2b_empty_default_size
@@ -16,7 +18,9 @@ test blake2b_keyed
 {
     string $key = str::repeat('k', 32);
 
-    assert(hex(blake2b(key: $key, 'the message')) == 'c42f1d20f4bd9616c6b28f368f49bfa7051664346d7e666637ae97e7cc76a0de');
+    string $mac = guard blake2b(key: $key, 'the message');
+
+    assert(hex($mac) == 'c42f1d20f4bd9616c6b28f368f49bfa7051664346d7e666637ae97e7cc76a0de');
 }
 
 test blake2b_incremental_matches_one_shot
@@ -40,9 +44,61 @@ test blake2b_incremental_matches_one_shot
 test blake2b_incremental_keyed
 {
     string $key = str::repeat('k', 32);
-    Blake2b $mac = Blake2b(key: $key);
+    Blake2b $mac = guard Blake2b::make(key: $key);
 
     $mac->update('the ');
     $mac->update('message');
     assert(hex($mac->finish()) == 'c42f1d20f4bd9616c6b28f368f49bfa7051664346d7e666637ae97e7cc76a0de');
+}
+
+test blake2b_incremental_sized
+{
+    Blake2b $hasher = guard Blake2b::make(size: 64);
+    string $whole = guard blake2b('abc', 64);
+
+    $hasher->update('abc');
+    assert($hasher->finish() == $whole);
+}
+
+test blake2b_takes_the_longest_and_shortest
+{
+    string $one = guard blake2b(key: 'k', 'm', 1);
+    string $all = guard blake2b(key: str::repeat('k', 64), 'm', 64);
+
+    assert($one->size() == 1);
+    assert($all->size() == 64);
+}
+
+private function badDigest(const Blake2bError& $e, usize $size) : bool
+{
+    return match ($e) {
+        .digestSize($got) => $got == $size,
+        else => false,
+    };
+}
+
+private function badKey(const Blake2bError& $e, usize $size) : bool
+{
+    return match ($e) {
+        .keySize($got) => $got == $size,
+        else => false,
+    };
+}
+
+test blake2b_refuses_bad_digest_sizes
+{
+    assert(badDigest(blake2b('m', 0)->failure(), 0));
+    assert(badDigest(blake2b('m', 65)->failure(), 65));
+    assert(badDigest(blake2b(key: 'k', 'm', 65)->failure(), 65));
+    assert(badDigest(Blake2b::make(size: 0)->failure(), 0));
+    assert(badDigest(Blake2b::make(key: 'k', 65)->failure(), 65));
+}
+
+test blake2b_refuses_bad_keys
+{
+    // an empty key must not quietly become the plain hash
+    assert(badKey(blake2b(key: '', 'm')->failure(), 0));
+    assert(badKey(blake2b(key: str::repeat('k', 65), 'm')->failure(), 65));
+    assert(badKey(Blake2b::make(key: '')->failure(), 0));
+    assert(badKey(Blake2b::make(key: str::repeat('k', 65))->failure(), 65));
 }
